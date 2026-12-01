@@ -1,0 +1,977 @@
+"""拾页 reader - local HTTP server (standard library only).
+
+Run:  python server.py --open
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import logging
+import mimetypes
+import os
+import platform
+import posixpath
+import re
+import secrets
+import socket
+import threading
+import time
+import urllib.parse
+import urllib.request
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import assets_local
+import bookbuild
+import epub_import
+import html_import
+import importer
+import logutil
+import net
+import stats
+import store
+import text_import
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+CACHE_DIR = store.DATA_DIR / "cache" / "img"
+MAX_JSON_BODY = 1024 * 1024
+MAX_UPLOAD_BODY = 350 * 1024 * 1024
+MAX_PROXY_IMAGE = 15 * 1024 * 1024
+VERSION = "2.0"
+logger = logging.getLogger("shiye.server")
+
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".json": "application/json; charset=utf-8",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+CSP_APP = (
+    "default-src 'self'; "
+    "img-src 'self' data: https: http:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
+    "connect-src 'self'; "
+    "font-src 'self'; "
+    "media-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "form-action 'self'"
+)
+
+IMAGE_NAME_RE = re.compile(r"^[0-9a-f]{12}\.(?:png|jpg|gif|webp|svg|bmp|avif)$")
+
+
+def parse_multipart(body: bytes, content_type: str) -> tuple[list[tuple[str, bytes]], dict[str, str]]:
+    match = re.search(r'boundary=(?:"([^"]+)"|([^;]+))', content_type or "", re.I)
+    if not match:
+        raise bookbuild.ImportFailed("上传格式无法识别")
+    boundary = (match.group(1) or match.group(2)).strip()
+    if not boundary or len(boundary) > 200:
+        raise bookbuild.ImportFailed("上传格式无法识别")
+    delimiter = b"--" + boundary.encode("utf-8", "ignore")
+    files: list[tuple[str, bytes]] = []
+    fields: dict[str, str] = {}
+    for raw_part in body.split(delimiter):
+        part = raw_part
+        if part.startswith(b"--"):
+            break
+        if part.startswith(b"\r\n"):
+            part = part[2:]
+        if part.endswith(b"\r\n"):
+            part = part[:-2]
+        head, sep, data = part.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        header_text = head.decode("utf-8", "replace")
+        headers: dict[str, str] = {}
+        for line in header_text.split("\r\n"):
+            if ":" in line:
+                key, value = line.split(":", 1)
+                headers[key.strip().lower()] = value.strip()
+        disposition = headers.get("content-disposition", "")
+        filename = _filename_from_disposition(disposition)
+        if filename:
+            files.append((filename, data))
+        else:
+            name_match = re.search(r'name\s*=\s*"([^"]+)"', disposition, re.I)
+            if name_match:
+                try:
+                    fields[name_match.group(1)] = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    pass
+    return files, fields
+
+
+def _filename_from_disposition(disposition: str) -> str:
+    if not disposition:
+        return ""
+    match = re.search(r"filename\*\s*=\s*(?:UTF-8'')?([^;]+)", disposition, re.I)
+    if match:
+        value = match.group(1).strip().strip('"')
+        try:
+            return urllib.parse.unquote(value, encoding="utf-8")
+        except Exception:
+            return value
+    match = re.search(r'filename\s*=\s*"((?:[^"\\]|\\.)*)"', disposition, re.I)
+    if match:
+        return match.group(1).replace('\\"', '"').replace("\\\\", "\\")
+    match = re.search(r"filename\s*=\s*([^;]+)", disposition, re.I)
+    if match:
+        return match.group(1).strip().strip('"')
+    return ""
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "ShiyeReader/1.0"
+
+    # ---------- plumbing ----------
+    def log_message(self, fmt, *args):
+        if os.environ.get("READER_VERBOSE"):
+            super().log_message(fmt, *args)
+
+    def _send_bytes(
+        self,
+        data: bytes,
+        content_type: str,
+        status: int = 200,
+        cache: str = "no-store",
+        extra: dict[str, str] | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if extra:
+            for key, value in extra.items():
+                self.send_header(key, value)
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _json(self, payload, status: int = 200) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(data, MIME[".json"], status, cache="no-store")
+
+    def _error(self, message: str, status: int = 400) -> None:
+        self._json({"error": message}, status)
+
+    def _read_body(self, limit: int) -> bytes | None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._error("请求长度无效", 400)
+            return None
+        if length < 0:
+            self._error("请求长度无效", 400)
+            return None
+        if length > limit:
+            self._error("内容太大，请分批导入", 413)
+            self.close_connection = True
+            return None
+        if length == 0:
+            return b""
+        data = self.rfile.read(length)
+        if len(data) != length:
+            self._error("上传中断", 400)
+            return None
+        return data
+
+    def _read_json(self):
+        raw = self._read_body(MAX_JSON_BODY)
+        if raw is None:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, ValueError):
+            self._error("请求内容不是有效 JSON", 400)
+            return None
+
+    # ---------- LAN access ----------
+    def _client_is_local(self) -> bool:
+        return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _cookie_token(self) -> str:
+        raw = self.headers.get("Cookie", "")
+        for part in raw.split(";"):
+            key, _, value = part.strip().partition("=")
+            if key == "shiye_token":
+                return urllib.parse.unquote(value)
+        return ""
+
+    def _check_access(self) -> bool:
+        server = self.server
+        if not getattr(server, "lan_mode", False) or self._client_is_local():
+            return True
+        parsed = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(parsed.query)
+        query_token = (query.get("t") or [""])[0]
+        expected = getattr(server, "lan_token", "")
+        token = query_token or self._cookie_token()
+        if expected and token and hmac.compare_digest(token, expected):
+            if query_token and parsed.path in ("/", "/index.html"):
+                self.send_response(302)
+                self.send_header("Location", parsed.path or "/")
+                self.send_header(
+                    "Set-Cookie",
+                    f"shiye_token={expected}; Path=/; HttpOnly; SameSite=Lax",
+                )
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+            return True
+        self.close_connection = True
+        self._send_bytes(
+            "<!doctype html><meta charset='utf-8'><title>需要授权链接</title>"
+            "<body style='font-family:sans-serif;padding:40px;line-height:1.8'>"
+            "<h1>需要阅读器授权链接</h1>"
+            "<p>请使用书架「氛围 → 手机阅读」里显示的链接，或重新扫描二维码打开。</p>",
+            "text/html; charset=utf-8",
+            403,
+        )
+        return False
+
+    # ---------- routes ----------
+    def do_GET(self):
+        if not self._check_access():
+            return None
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        try:
+            if path == "/api/library":
+                return self._json({"books": store.list_books()})
+            if path == "/api/health":
+                return self._json(
+                    {
+                        "ok": True,
+                        "app": "shiye",
+                        "version": VERSION,
+                        "lan": bool(getattr(self.server, "lan_mode", False)),
+                        "time": int(time.time()),
+                    }
+                )
+            if path == "/api/stats":
+                return self._json(stats.summary())
+            if path == "/api/annotations":
+                return self._json({"annotations": store.all_annotations()})
+            if path == "/api/diagnostics":
+                return self._diagnostics()
+            if path == "/api/lan":
+                return self._lan_info()
+
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/annotations", path
+            )
+            if match:
+                return self._json({"annotations": store.list_annotations(match.group(1))})
+
+            match = re.fullmatch(r"/api/book/([0-9]{14}-[0-9a-f]{6})", path)
+            if match:
+                return self._get_book(match.group(1))
+
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/chapter/(\d+)", path
+            )
+            if match:
+                return self._get_chapter(match.group(1), int(match.group(2)))
+
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/search", path
+            )
+            if match:
+                return self._search(match.group(1), (query.get("q") or [""])[0])
+
+            if path == "/api/img":
+                return self._proxy_image(
+                    (query.get("u") or [""])[0], (query.get("r") or [""])[0]
+                )
+
+            match = re.fullmatch(
+                r"/assets/([0-9]{14}-[0-9a-f]{6})/([0-9a-f]{12}\.[a-z0-9]+)", path
+            )
+            if match:
+                return self._serve_asset(match.group(1), match.group(2))
+
+            if path in ("/", "/index.html"):
+                return self._serve_static("index.html")
+            if path == "/favicon.ico":
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return None
+            if path == "/favicon.svg":
+                return self._serve_static("favicon.svg")
+
+            # Static assets (only the three top-level names we ship).
+            name = path.lstrip("/")
+            if name in ("app.js", "style.css", "features.js"):
+                return self._serve_static(name)
+            return self._error("页面不存在", 404)
+        except (BrokenPipeError, ConnectionResetError):
+            return None
+        except Exception:
+            logger.exception("request failed: %s", self.path)
+            return self._error("服务器内部错误，请查看控制台", 500)
+
+    def do_POST(self):
+        if not self._check_access():
+            return None
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            if path.startswith("/api/") and not self._origin_allowed():
+                return self._error("来源不被允许", 403)
+            if path == "/api/shutdown":
+                if not self._origin_allowed():
+                    return self._error("来源不被允许", 403)
+                self._json({"ok": True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return None
+            if path == "/api/import/url":
+                data = self._read_json()
+                if data is None:
+                    return None
+                return self._import_url(data)
+            if path == "/api/import/text":
+                data = self._read_json()
+                if data is None:
+                    return None
+                return self._import_text(data)
+            if path == "/api/stats/heartbeat":
+                data = self._read_json()
+                if data is None:
+                    return None
+                book_id = str(data.get("bookId") or "")
+                try:
+                    seconds = int(data.get("seconds", 30))
+                except (TypeError, ValueError):
+                    seconds = 30
+                return self._json(
+                    {"ok": True, **stats.add_seconds(book_id, seconds)}
+                )
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/annotations", path
+            )
+            if match:
+                data = self._read_json()
+                if data is None:
+                    return None
+                return self._add_annotation(match.group(1), data)
+            if path == "/api/import/upload":
+                return self._import_upload()
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/progress", path
+            )
+            if match:
+                data = self._read_json()
+                if data is None:
+                    return None
+                return self._save_progress(match.group(1), data)
+            return self._error("接口不存在", 404)
+        except (BrokenPipeError, ConnectionResetError):
+            return None
+        except Exception:
+            logger.exception("request failed: %s", self.path)
+            return self._error("服务器内部错误，请查看控制台", 500)
+
+    def do_PUT(self):
+        if not self._check_access():
+            return None
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            if path.startswith("/api/") and not self._origin_allowed():
+                return self._error("来源不被允许", 403)
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/category", path
+            )
+            if match:
+                data = self._read_json()
+                if data is None:
+                    return None
+                category = str(data.get("category") or "").strip()
+                if len(category) > 24:
+                    return self._error("分类名太长，最多 24 个字", 400)
+                if category in ("all", "__uncat__"):
+                    return self._error("这个分类名被系统占用了", 400)
+                summary = store.set_category(match.group(1), category)
+                if not summary:
+                    return self._error("书不存在", 404)
+                return self._json({"ok": True, "category": summary.get("category", "")})
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/progress", path
+            )
+            if match:
+                data = self._read_json()
+                if data is None:
+                    return None
+                return self._save_progress(match.group(1), data)
+            if path == "/api/import/upload":
+                return self._import_upload()
+            return self._error("接口不存在", 404)
+        except (BrokenPipeError, ConnectionResetError):
+            return None
+        except Exception:
+            logger.exception("request failed: %s", self.path)
+            return self._error("服务器内部错误，请查看控制台", 500)
+
+    def do_DELETE(self):
+        if not self._check_access():
+            return None
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/annotations/(a[0-9a-f]{10})", path
+            )
+            if match:
+                ok = store.delete_annotation(match.group(1), match.group(2))
+                return self._json({"ok": ok})
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})", path
+            )
+            if not match:
+                return self._error("接口不存在", 404)
+            ok = store.delete_book(match.group(1))
+            return self._json({"ok": ok})
+        except (BrokenPipeError, ConnectionResetError):
+            return None
+        except Exception:
+            logger.exception("request failed: %s", self.path)
+            return self._error("删除失败", 500)
+
+    # ---------- handlers ----------
+    def _origin_allowed(self) -> bool:
+        """Block cross-site POSTs while allowing both localhost and LAN access."""
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        host = (self.headers.get("Host") or "").strip().lower()
+        try:
+            parsed = urllib.parse.urlparse(origin)
+        except ValueError:
+            return False
+        return bool(host) and parsed.netloc.lower() == host
+
+    def _get_book(self, book_id: str):
+        book = store.get_book(book_id)
+        if not book:
+            return self._error("书不存在", 404)
+        chars = book.get("chars") or 0
+        payload = {
+            "id": book["id"],
+            "title": book.get("title") or "",
+            "author": book.get("author") or "",
+            "source": book.get("source") or {},
+            "cover": book.get("cover") or "",
+            "category": book.get("category") or "",
+            "chars": chars,
+            "readingMinutes": max(1, round(chars / 400)) if chars else 0,
+            "addedAt": book.get("addedAt"),
+            "lastReadAt": book.get("lastReadAt"),
+            "progress": book.get("progress") or {"chapter": 0, "ratio": 0},
+            "linkMap": book.get("linkMap") or {},
+            "annotationCount": len(store.list_annotations(book_id)),
+            "chapters": [
+                {
+                    "title": chapter.get("title") or "",
+                    "headings": chapter.get("headings") or [],
+                    "chars": chapter.get("chars") or 0,
+                }
+                for chapter in book.get("chapters") or []
+            ],
+        }
+        return self._json(payload)
+
+    def _get_chapter(self, book_id: str, index: int):
+        book = store.get_book(book_id)
+        if not book:
+            return self._error("书不存在", 404)
+        chapters = book.get("chapters") or []
+        if index < 0 or index >= len(chapters):
+            return self._error("章节不存在", 404)
+        return self._json(
+            {
+                "index": index,
+                "title": chapters[index].get("title") or "",
+                "html": store.read_chapter_html(book, index),
+                "prev": index - 1 if index > 0 else None,
+                "next": index + 1 if index + 1 < len(chapters) else None,
+                "chapterCount": len(chapters),
+            }
+        )
+
+    def _search(self, book_id: str, query: str):
+        book = store.get_book(book_id)
+        if not book:
+            return self._error("书不存在", 404)
+        if len(query.strip()) > 100:
+            return self._error("搜索词太长", 400)
+        return self._json(store.search_book(book, query))
+
+    def _save_progress(self, book_id: str, data):
+        if not isinstance(data, dict):
+            return self._error("参数不正确", 400)
+        try:
+            chapter = int(data.get("chapter", 0))
+            ratio = float(data.get("ratio", 0))
+        except (TypeError, ValueError):
+            return self._error("参数不正确", 400)
+        summary = store.update_progress(
+            book_id,
+            chapter,
+            ratio,
+            block=data.get("block"),
+            anchor=str(data.get("anchor") or ""),
+        )
+        if not summary:
+            return self._error("书不存在", 404)
+        return self._json({"ok": True, "progress": summary.get("progress")})
+
+    def _duplicate_payload(self, duplicate: dict) -> dict:
+        return {
+            "id": duplicate.get("id"),
+            "title": duplicate.get("title") or "已在书架",
+            "author": duplicate.get("author") or "",
+            "chapterCount": duplicate.get("chapterCount") or 0,
+            "duplicate": True,
+        }
+
+    def _book_response(self, book: dict):
+        identity = (book.get("source") or {}).get("identity") or ""
+        duplicate = store.find_duplicate(identity, book["id"]) if identity else None
+        if duplicate:
+            store.delete_book(book["id"])
+            logger.info("duplicate import skipped: %s", identity)
+            return self._json(self._duplicate_payload(duplicate))
+        logger.info("book imported: %s (%s chapters)", book.get("title"), len(book.get("chapters") or []))
+        return self._json(
+            {
+                "id": book["id"],
+                "title": book["title"],
+                "author": book.get("author") or "",
+                "chapterCount": len(book["chapters"]),
+                "duplicate": False,
+            }
+        )
+
+    def _add_annotation(self, book_id: str, data):
+        book = store.get_book(book_id)
+        if not book:
+            return self._error("书不存在", 404)
+        if not isinstance(data, dict):
+            return self._error("参数不正确", 400)
+        try:
+            chapter = int(data.get("chapter") or 0)
+            block = int(data.get("block") or 0)
+            start = int(data.get("start") or 0)
+            end = int(data.get("end") or 0)
+        except (TypeError, ValueError):
+            return self._error("标注位置不正确", 400)
+        if chapter < 0 or chapter >= len(book.get("chapters") or []):
+            return self._error("章节不存在", 400)
+        text = str(data.get("text") or "").strip()
+        if not text or len(text) > 2000:
+            return self._error("摘录文字为空或太长", 400)
+        note = str(data.get("note") or "")[:2000]
+        color = str(data.get("color") or "yellow")
+        if color not in ("yellow", "green", "blue", "pink"):
+            color = "yellow"
+        try:
+            annotation = store.add_annotation(
+                book_id,
+                {
+                    "chapter": chapter,
+                    "block": block,
+                    "start": start,
+                    "end": end,
+                    "text": text,
+                    "note": note,
+                    "color": color,
+                },
+            )
+        except ValueError:
+            return self._error("标注保存失败", 400)
+        logger.info("annotation added: %s chapter=%s", book_id, chapter)
+        return self._json({"annotation": annotation})
+
+    def _import_text(self, data):
+        if not isinstance(data, dict):
+            return self._error("参数不正确", 400)
+        text = str(data.get("text") or "")
+        if len(text.strip()) < 20:
+            return self._error("正文太短，至少需要 20 个字", 400)
+        if len(text) > 5_000_000:
+            return self._error("正文太长，请分几次导入", 413)
+        title = str(data.get("title") or "").strip()
+        url = str(data.get("url") or "").strip()
+        try:
+            book = text_import.import_text(
+                text.encode("utf-8"),
+                "pasted.txt",
+                title_hint=title,
+                source_url=url,
+            )
+        except bookbuild.ImportFailed as exc:
+            return self._error(str(exc), 422)
+        return self._book_response(book)
+
+    def _diagnostics(self):
+        try:
+            book_count = len(store.list_books())
+        except Exception:
+            book_count = 0
+        return self._json(
+            {
+                "version": VERSION,
+                "python": platform.python_version(),
+                "port": self.server.server_port,
+                "lan": bool(getattr(self.server, "lan_mode", False)),
+                "books": book_count,
+                "annotations": store.count_annotations(),
+                "dataBytes": data_dir_size(),
+                "stats": stats.summary(),
+                "log": logutil.tail(160),
+            }
+        )
+
+    def _lan_info(self):
+        server = self.server
+        if not getattr(server, "lan_mode", False):
+            return self._json({"enabled": False})
+        token = getattr(server, "lan_token", "")
+        return self._json(
+            {
+                "enabled": True,
+                "port": server.server_port,
+                "urls": lan_urls(server.server_port, token),
+                "token": token if self._client_is_local() else "",
+            }
+        )
+
+    def _import_url(self, data):
+        if not isinstance(data, dict):
+            return self._error("参数不正确", 400)
+        url = (data.get("url") or "").strip()
+        if not url:
+            return self._error("请输入文章网址", 400)
+        try:
+            book = importer.import_url(url)
+        except bookbuild.DuplicateFound as exc:
+            logger.info("duplicate url skipped: %s", url)
+            return self._json(
+                {
+                    "id": exc.book_id,
+                    "title": exc.title,
+                    "chapterCount": exc.chapter_count,
+                    "duplicate": True,
+                }
+            )
+        except (bookbuild.ImportFailed, net.FetchError) as exc:
+            logger.warning("url import failed: %s -> %s", url, exc)
+            return self._error(str(exc), 422)
+        except Exception:
+            logger.exception("url import crashed: %s", url)
+            return self._error("导入失败：抓取或解析这个网址时出错", 500)
+        return self._book_response(book)
+
+    def _import_upload(self):
+        raw = self._read_body(MAX_UPLOAD_BODY)
+        if raw is None:
+            return None
+        ctype = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in ctype.lower():
+            return self._error("请使用文件上传方式导入", 400)
+        try:
+            files, fields = parse_multipart(raw, ctype)
+        except bookbuild.ImportFailed as exc:
+            return self._error(str(exc), 400)
+        if not files:
+            return self._error("没有收到文件", 400)
+
+        raw_paths = fields.get("paths", "")
+        if raw_paths:
+            try:
+                paths = json.loads(raw_paths)
+            except ValueError:
+                paths = None
+            if isinstance(paths, list) and len(paths) == len(files):
+                files = [
+                    (str(paths[i]) if paths[i] else name, data)
+                    for i, (name, data) in enumerate(files)
+                ]
+
+        total = sum(len(data) for _, data in files)
+        if total > MAX_UPLOAD_BODY:
+            return self._error("内容太大，请分批导入", 413)
+
+        names = [name for name, _ in files]
+        epubs = [name for name in names if name.lower().endswith(".epub")]
+        zips = [name for name in names if name.lower().endswith(".zip")]
+        texts = [
+            name for name in names
+            if name.lower().endswith((".txt", ".md", ".markdown"))
+        ]
+        if epubs and len(files) == len(epubs) and len(epubs) > 1:
+            return self._error("一次只能导入一本 EPUB，请逐个添加", 422)
+        if texts and len(files) == len(texts) and len(texts) > 1:
+            return self._error("一次只能导入一个文本文件，请逐个添加", 422)
+
+        if len(files) == 1 and epubs:
+            identity = "file:" + hashlib.sha1(files[0][1]).hexdigest()
+            duplicate = store.find_duplicate(identity)
+            if duplicate:
+                return self._json(self._duplicate_payload(duplicate))
+
+        try:
+            if len(files) == 1 and epubs:
+                book = epub_import.import_epub(files[0][1], files[0][0])
+            elif len(files) == 1 and zips:
+                book = html_import.import_zip(files[0][1], files[0][0])
+            elif len(files) == 1 and texts:
+                book = text_import.import_text(files[0][1], files[0][0])
+            else:
+                book = html_import.import_folder(files)
+        except bookbuild.ImportFailed as exc:
+            logger.warning("file import failed: %s", exc)
+            return self._json({"error": str(exc)}, 422)
+        except Exception:
+            logger.exception("file import crashed")
+            return self._error("导入失败：解析文件时出错", 500)
+        return self._book_response(book)
+
+    def _serve_static(self, name: str):
+        path = (STATIC_DIR / name).resolve()
+        try:
+            path.relative_to(STATIC_DIR.resolve())
+        except ValueError:
+            return self._error("页面不存在", 404)
+        if not path.is_file():
+            return self._error("页面不存在", 404)
+        data = path.read_bytes()
+        ctype = MIME.get(path.suffix.lower(), "application/octet-stream")
+        extra = {"Content-Security-Policy": CSP_APP} if path.suffix == ".html" else {}
+        return self._send_bytes(data, ctype, cache="no-cache", extra=extra)
+
+    def _serve_asset(self, book_id: str, name: str):
+        if not IMAGE_NAME_RE.fullmatch(name):
+            return self._error("图片不存在", 404)
+        try:
+            path = store.book_dir(book_id) / "assets" / name
+        except ValueError:
+            return self._error("图片不存在", 404)
+        if not path.is_file():
+            return self._error("图片不存在", 404)
+        data = path.read_bytes()
+        ctype = MIME.get(path.suffix.lower(), "application/octet-stream")
+        return self._send_bytes(
+            data,
+            ctype,
+            cache="public, max-age=604800, immutable",
+            extra={
+                "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+                "Cross-Origin-Resource-Policy": "same-origin",
+            },
+        )
+
+    def _proxy_image(self, url: str, referer: str):
+        url = (url or "").strip()
+        if not re.match(r"^https?://", url, re.I):
+            return self._error("图片地址无效", 400)
+        ref = referer if re.match(r"^https?://", referer or "", re.I) else None
+        key = hashlib.sha1(
+            (url + "\0" + (ref or "")).encode("utf-8", "ignore")
+        ).hexdigest()[:20]
+        data_path = CACHE_DIR / key
+        type_path = CACHE_DIR / (key + ".ct")
+        if data_path.is_file() and type_path.is_file():
+            try:
+                cached_type = type_path.read_text(encoding="utf-8").strip()
+                return self._send_bytes(
+                    data_path.read_bytes(),
+                    cached_type or "image/jpeg",
+                    cache="public, max-age=604800",
+                    extra={"Content-Security-Policy": "sandbox; default-src 'none'"},
+                )
+            except OSError:
+                pass
+        try:
+            _, ctype, data = net.fetch(
+                url,
+                referer=ref,
+                accept="image/avif,image/webp,image/*,*/*;q=0.8",
+                timeout=20,
+                max_bytes=MAX_PROXY_IMAGE,
+            )
+        except net.FetchError as exc:
+            return self._error(str(exc), 502)
+        ctype_l = (ctype or "").split(";")[0].strip().lower()
+        if not ctype_l.startswith("image/"):
+            return self._error("远程内容不是图片", 415)
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            data_path.write_bytes(data)
+            type_path.write_text(ctype_l, encoding="utf-8")
+        except OSError:
+            pass
+        return self._send_bytes(
+            data,
+            ctype_l,
+            cache="public, max-age=604800",
+            extra={"Content-Security-Policy": "sandbox; default-src 'none'"},
+        )
+
+
+class ReaderServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+    daemon_threads = True
+    lan_mode = False
+    lan_token = ""
+
+
+def local_ip_addresses() -> list[str]:
+    ips: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127."):
+                ips.add(ip)
+    except OSError:
+        pass
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("8.8.8.8", 80))
+        ips.add(probe.getsockname()[0])
+        probe.close()
+    except OSError:
+        pass
+    return sorted(ips, key=lambda value: (not value.startswith("192.168."), value))
+
+
+def lan_urls(port: int, token: str) -> list[str]:
+    quoted = urllib.parse.quote(token)
+    return [f"http://{ip}:{port}/?t={quoted}" for ip in local_ip_addresses()]
+
+
+def load_lan_token() -> str:
+    path = store.DATA_DIR / "lan_token.txt"
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = ""
+    if not token:
+        token = secrets.token_urlsafe(18)
+        path.write_text(token, encoding="utf-8")
+    return token
+
+
+def data_dir_size() -> int:
+    total = 0
+    for path in store.DATA_DIR.rglob("*"):
+        if path.is_file():
+            try:
+                total += path.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def find_existing_reader(start_port: int, span: int = 11) -> tuple[str, dict] | None:
+    """Return (url, health payload) of an already-running 拾页 instance."""
+    for port in range(start_port, start_port + span):
+        url = f"http://127.0.0.1:{port}/api/health"
+        try:
+            with urllib.request.urlopen(url, timeout=0.3) as resp:
+                if resp.status != 200:
+                    continue
+                payload = json.loads(resp.read(4096).decode("utf-8"))
+                if payload.get("app") == "shiye":
+                    return f"http://127.0.0.1:{port}/", payload
+        except Exception:
+            continue
+    return None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="拾页 reader")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--open", action="store_true", help="open the browser (default)")
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--lan", action="store_true", help="allow phone reading on the local network")
+    args = parser.parse_args()
+
+    logutil.setup()
+    store.ensure_dirs()
+    if not STATIC_DIR.is_dir():
+        print("static folder is missing:", STATIC_DIR)
+        raise SystemExit(1)
+
+    existing = find_existing_reader(args.port)
+    if existing:
+        url, payload = existing
+        if args.lan and not payload.get("lan"):
+            print("A local-only reader is already running.")
+            print("Please quit it (书架 → 退出阅读器) and start phone reading again.")
+            raise SystemExit(2)
+        print(f"Reader is already running at {url}")
+        if not args.no_browser:
+            webbrowser.open(url)
+        return
+
+    host = "0.0.0.0" if args.lan else "127.0.0.1"
+    server = None
+    port = args.port
+    for candidate in range(args.port, args.port + 11):
+        try:
+            server = ReaderServer((host, candidate), Handler)
+            port = candidate
+            break
+        except OSError:
+            continue
+    if server is None:
+        print(f"Ports {args.port}-{args.port + 10} are all in use.")
+        raise SystemExit(1)
+
+    if args.lan:
+        server.lan_mode = True
+        server.lan_token = load_lan_token()
+
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Shiye reader running at {url}")
+    if args.lan:
+        for phone_url in lan_urls(port, server.lan_token):
+            print(f"Phone reading: {phone_url}")
+    logger.info("server started on port %s lan=%s", port, args.lan)
+    print("Press Ctrl+C to stop.")
+    if not args.no_browser:
+        threading.Timer(0.7, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever(poll_interval=0.4)
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        server.server_close()
+        logger.info("server stopped")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,2466 @@
+'use strict';
+
+/* ==========================================================================
+   拾页 reader - front-end
+   ========================================================================== */
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const THEMES = ['day', 'paper', 'sage', 'dark', 'black'];
+const THEME_LABELS = { day: '日间', paper: '纸色', sage: '护眼', dark: '夜间', black: '纯黑' };
+const DEFAULT_SETTINGS = { theme: 'paper', font: 'serif', size: 19, line: 1.9, width: 720, autoSpeed: 60 };
+
+const PALETTES = [
+  ['#6a5142', '#33251e'],
+  ['#7b4a37', '#3b211b'],
+  ['#415c53', '#20322c'],
+  ['#4d4d6d', '#26263b'],
+  ['#6b5a3c', '#30281a'],
+  ['#7c3f4a', '#3a1d24'],
+  ['#3d5a6b', '#1e2e37'],
+  ['#5b4a6b', '#2b2338'],
+];
+
+const state = {
+  books: [],
+  shelfQuery: '',
+  shelfSort: loadShelfSort(),
+  shelfCategory: loadShelfCategory(),
+  categoryBook: null,
+  book: null,
+  chapter: -1,
+  renderedFor: '',
+  chapterToken: 0,
+  search: { q: '', hits: [], total: 0, pos: -1 },
+  searchRanges: [],
+  auto: { active: false, raf: 0, last: 0, busy: false, settleUntil: 0, lastSave: 0 },
+  tts: {
+    active: false,
+    paused: false,
+    blocks: [],
+    index: 0,
+    rate: 1,
+    voice: '',
+    token: 0,
+    selectionMode: false,
+    autoAdvance: false,
+  },
+  importing: false,
+  selText: '',
+  tocBuiltFor: '',
+  returnPoint: null,
+  returnTimer: null,
+  uploadXhr: null,
+  uploadCanceled: false,
+  pendingTextUrl: '',
+};
+
+let settings = loadSettings();
+let saveTimer = null;
+let progressRaf = 0;
+let toastTimer = null;
+let restoreTimer = null;
+let dragDepth = 0;
+
+/* ------------------------------- helpers -------------------------------- */
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function loadShelfSort() {
+  try {
+    const value = localStorage.getItem('shiye.sort');
+    return ['recent', 'added', 'title'].includes(value) ? value : 'recent';
+  } catch {
+    return 'recent';
+  }
+}
+
+function loadShelfCategory() {
+  try {
+    return localStorage.getItem('shiye.category') || 'all';
+  } catch {
+    return 'all';
+  }
+}
+
+function isTypingTarget(target) {
+  if (!target || !target.tagName) return false;
+  const tag = target.tagName.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
+}
+
+function extractUrl(text) {
+  const raw = (text || '').trim();
+  if (!raw) return '';
+  const match = raw.match(/https?:\/\/[^\s"'<>]+/i);
+  if (match) {
+    return match[0].replace(/[)\],.;!?'"，。；：！？、）】》]+$/g, '');
+  }
+  const bare = raw.replace(/\s+/g, '');
+  if (/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:[/?#][^\s]*)?$/i.test(bare)) {
+    return 'https://' + bare;
+  }
+  return '';
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+function clearNode(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function loadSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('shiye.settings') || '{}');
+    const merged = { ...DEFAULT_SETTINGS, ...raw };
+    if (!THEMES.includes(merged.theme)) merged.theme = DEFAULT_SETTINGS.theme;
+    return merged;
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function persistSettings() {
+  try {
+    localStorage.setItem('shiye.settings', JSON.stringify(settings));
+  } catch {
+    /* ignore */
+  }
+}
+
+function showToast(message, duration = 2600) {
+  const toast = $('#toast');
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.hidden = true;
+  }, duration);
+}
+
+async function api(path, options = {}) {
+  const opts = { ...options };
+  if (opts.body && !opts.headers) opts.headers = { 'Content-Type': 'application/json' };
+  const res = await fetch(path, opts);
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  if (!res.ok) {
+    throw new Error((data && data.error) || `请求失败（${res.status}）`);
+  }
+  return data;
+}
+
+function hashString(value) {
+  let hash = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    hash = (hash * 31 + value.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash);
+}
+
+function firstGrapheme(title) {
+  const trimmed = (title || '').trim();
+  return trimmed ? Array.from(trimmed)[0] : '书';
+}
+
+function sourceLabel(source) {
+  if (!source) return '本地';
+  if (source.label) return source.label;
+  if (source.type === 'web') return '网页';
+  if (source.type === 'epub') return 'EPUB';
+  return '本地';
+}
+
+function formatRelative(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const diff = Date.now() - date.getTime();
+  if (diff < 60 * 1000) return '刚刚';
+  if (diff < 60 * 60 * 1000) return `${Math.floor(diff / 60000)} 分钟前`;
+  if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / 3600000)} 小时前`;
+  if (diff < 7 * 24 * 60 * 60 * 1000) return `${Math.floor(diff / 86400000)} 天前`;
+  return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+}
+
+function progressPercent(book) {
+  const count = Math.max(1, book.chapterCount || 1);
+  const progress = book.progress || {};
+  return clamp(Math.round((((progress.chapter || 0) + (progress.ratio || 0)) / count) * 100), 0, 100);
+}
+
+function articleChildren() {
+  return Array.from($('#chapter').children);
+}
+
+function visibleBlockIndex() {
+  const children = articleChildren();
+  if (!children.length) return 0;
+  const areaRect = $('#scrollArea').getBoundingClientRect();
+  const threshold = areaRect.top + 70;
+  for (let index = 0; index < children.length; index += 1) {
+    if (children[index].getBoundingClientRect().bottom > threshold) return index;
+  }
+  return children.length - 1;
+}
+
+function blockAnchor(index) {
+  const element = articleChildren()[index];
+  if (!element) return '';
+  return (element.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+}
+
+/* ------------------------------- settings ------------------------------- */
+
+function applySettings() {
+  document.documentElement.dataset.theme = settings.theme;
+  const root = document.documentElement.style;
+  root.setProperty('--reader-size', `${settings.size}px`);
+  root.setProperty('--reader-line', String(settings.line));
+  root.setProperty('--reader-width', `${settings.width}px`);
+  root.setProperty('--reader-font', `var(--font-${settings.font})`);
+
+  $$('#themeGrid button').forEach((button) => {
+    button.classList.toggle('active', button.dataset.theme === settings.theme);
+  });
+  $$('#fontSeg button').forEach((button) => {
+    button.classList.toggle('active', button.dataset.font === settings.font);
+  });
+  const sizeRange = $('#sizeRange');
+  const lineRange = $('#lineRange');
+  const widthRange = $('#widthRange');
+  if (sizeRange) sizeRange.value = settings.size;
+  if (lineRange) lineRange.value = settings.line;
+  if (widthRange) widthRange.value = settings.width;
+  if ($('#sizeVal')) $('#sizeVal').value = settings.size;
+  if ($('#lineVal')) $('#lineVal').value = settings.line.toFixed(2);
+  if ($('#widthVal')) $('#widthVal').value = settings.width;
+  const autoSpeedRange = $('#autoSpeedRange');
+  if (autoSpeedRange) autoSpeedRange.value = settings.autoSpeed;
+  if ($('#autoSpeedVal')) $('#autoSpeedVal').value = settings.autoSpeed;
+}
+
+function cycleTheme() {
+  const index = THEMES.indexOf(settings.theme);
+  settings.theme = THEMES[(index + 1) % THEMES.length];
+  applySettings();
+  persistSettings();
+  showToast(`主题：${THEME_LABELS[settings.theme]}`, 1400);
+}
+
+/* -------------------------------- shelf --------------------------------- */
+
+function visibleBooks() {
+  const query = state.shelfQuery.trim().toLowerCase();
+  let books = state.books.slice();
+  if (query) {
+    books = books.filter((book) => {
+      const haystack = [book.title, book.author, book.source && book.source.label, book.category]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+  }
+  if (state.shelfCategory && state.shelfCategory !== 'all') {
+    if (state.shelfCategory === '__uncat__') {
+      books = books.filter((book) => !book.category);
+    } else {
+      books = books.filter((book) => book.category === state.shelfCategory);
+    }
+  }
+  if (state.shelfSort === 'added') {
+    books.sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''));
+  } else if (state.shelfSort === 'title') {
+    books.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-Hans-CN'));
+  }
+  return books;
+}
+
+function renderShelf() {
+  const grid = $('#bookGrid');
+  clearNode(grid);
+
+  const total = state.books.length;
+  if (total === 0) {
+    state.shelfQuery = '';
+    state.shelfCategory = 'all';
+  }
+  const categoryCounts = new Map();
+  let uncategorized = 0;
+  state.books.forEach((book) => {
+    const category = (book.category || '').trim();
+    if (category) {
+      categoryCounts.set(category, (categoryCounts.get(category) || 0) + 1);
+    } else {
+      uncategorized += 1;
+    }
+  });
+  const categoryNames = Array.from(categoryCounts.keys()).sort((a, b) =>
+    a.localeCompare(b, 'zh-Hans-CN')
+  );
+  if (
+    state.shelfCategory !== 'all' &&
+    state.shelfCategory !== '__uncat__' &&
+    !categoryCounts.has(state.shelfCategory)
+  ) {
+    state.shelfCategory = 'all';
+  }
+  const books = visibleBooks();
+  const categorySelect = $('#shelfCategory');
+  if (categorySelect) {
+    clearNode(categorySelect);
+    const allOption = el('option', '', '全部分类');
+    allOption.value = 'all';
+    categorySelect.append(allOption);
+    categoryNames.forEach((name) => {
+      const option = el('option', '', `${name} (${categoryCounts.get(name)})`);
+      option.value = name;
+      categorySelect.append(option);
+    });
+    const uncatOption = el('option', '', `未分类 (${uncategorized})`);
+    uncatOption.value = '__uncat__';
+    categorySelect.append(uncatOption);
+    categorySelect.value = state.shelfCategory;
+  }
+  $('#bookCount').textContent = total
+    ? books.length !== total
+      ? `${books.length}/${total} 本`
+      : `${total} 本`
+    : '';
+  $('#emptyShelf').hidden = total > 0;
+  $('#shelfFilterRow').hidden = total === 0;
+  $('#noResults').hidden = !(total > 0 && books.length === 0);
+  $('#shelfSort').value = state.shelfSort;
+  const searchInput = $('#shelfSearch');
+  if (searchInput.value !== state.shelfQuery) searchInput.value = state.shelfQuery;
+
+  const continueBtn = $('#continueBtn');
+  if (total) {
+    const latest = state.books.find((book) => book.lastReadAt) || state.books[0];
+    continueBtn.hidden = false;
+    continueBtn.textContent = latest.lastReadAt
+      ? `继续阅读《${latest.title}》`
+      : `开始阅读《${latest.title}》`;
+  } else {
+    continueBtn.hidden = true;
+  }
+
+  books.forEach((book) => {
+    grid.append(buildBookCard(book));
+  });
+}
+
+function buildBookCard(book) {
+  const card = el('div', 'book-card');
+  const open = el('button', 'book-open');
+  open.type = 'button';
+
+  const palette = PALETTES[hashString(book.title || book.id) % PALETTES.length];
+  const cover = el('div', 'book-cover');
+  cover.style.setProperty('--c1', palette[0]);
+  cover.style.setProperty('--c2', palette[1]);
+
+  const initial = el('span', 'cover-initial', firstGrapheme(book.title));
+  const coverTitle = el('span', 'cover-title', book.title || '未命名');
+  const badge = el('span', 'source-badge', sourceLabel(book.source));
+  cover.append(initial, coverTitle, badge);
+
+  if (book.cover) {
+    const img = document.createElement('img');
+    img.src = book.cover;
+    img.alt = '';
+    img.loading = 'lazy';
+    img.addEventListener('error', () => {
+      img.remove();
+      cover.classList.remove('has-cover');
+    });
+    cover.classList.add('has-cover');
+    cover.append(img);
+  }
+
+  const meta = el('div', 'book-meta');
+  meta.append(el('h3', '', book.title || '未命名'));
+
+  const subBits = [sourceLabel(book.source)];
+  subBits.push(`${book.chapterCount || 1} 章`);
+  if (book.chars) {
+    subBits.push(`约 ${Math.max(1, Math.round(book.chars / 400))} 分钟`);
+  }
+  const sub = el('p', 'book-sub');
+  if (book.category) {
+    sub.append(el('span', 'book-cat-label', book.category));
+    sub.append(document.createTextNode(' · '));
+  }
+  sub.append(document.createTextNode(subBits.join(' · ')));
+  meta.append(sub);
+
+  const track = el('div', 'mini-progress');
+  const fill = el('i');
+  fill.style.width = `${progressPercent(book)}%`;
+  track.append(fill);
+  meta.append(track);
+
+  const row = el('div', 'book-row');
+  const left = el('span', '', `${progressPercent(book)}%${book.lastReadAt ? ' · ' + formatRelative(book.lastReadAt) : ''}`);
+  const actions = el('span', 'book-actions');
+  const categorize = el('button', 'book-cat', '分类');
+  categorize.type = 'button';
+  categorize.title = '设置分类';
+  categorize.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openCategoryModal(book);
+  });
+  const del = el('button', 'book-del', '删除');
+  del.type = 'button';
+  del.title = '从书架删除';
+  actions.append(categorize, del);
+  row.append(left, actions);
+  meta.append(row);
+
+  open.append(cover, meta);
+  open.addEventListener('click', () => openBook(book.id));
+
+  del.addEventListener('click', async (event) => {
+    event.stopPropagation();
+    if (!window.confirm(`删除《${book.title || '这本书'}》？文件会一并删除，无法恢复。`)) return;
+    try {
+      await api(`/api/book/${book.id}`, { method: 'DELETE' });
+      state.books = state.books.filter((item) => item.id !== book.id);
+      if (state.book && state.book.id === book.id) state.book = null;
+      renderShelf();
+      window.ShiyeFeatures?.onShelf?.();
+      showToast('已从书架移除');
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+
+  card.append(open);
+  return card;
+}
+
+async function refreshLibrary() {
+  try {
+    const data = await api('/api/library');
+    state.books = (data.books || []).filter(Boolean);
+    renderShelf();
+  } catch (error) {
+    showToast(`书架加载失败：${error.message}`);
+  }
+}
+
+function showShelf() {
+  if (state.book && !$('#readerView').hidden) saveProgressNow();
+  state.chapterToken += 1;
+  state.returnPoint = null;
+  hideReturnChip();
+  stopAutoScroll();
+  window.ShiyeFeatures?.onShelf?.();
+  stopTts();
+  closeDrawers();
+  hideSelectionToolbar();
+  $('#lightbox').hidden = true;
+  $('#shelfView').hidden = false;
+  $('#readerView').hidden = true;
+  document.title = '拾页 · 阅读器';
+  refreshLibrary();
+}
+
+function showReader() {
+  $('#shelfView').hidden = true;
+  $('#readerView').hidden = false;
+}
+
+/* ------------------------------- routing -------------------------------- */
+
+function openBook(bookId) {
+  if (!bookId) return;
+  if (state.book && state.book.id !== bookId) saveProgressNow();
+  const target = `#/book/${bookId}`;
+  if (location.hash === target) {
+    route();
+  } else {
+    location.hash = target;
+  }
+}
+
+async function route() {
+  const hash = location.hash || '';
+  const match = hash.match(/^#\/book\/([0-9]{14}-[0-9a-f]{6})(?:\/(\d+))?$/);
+  if (!match) {
+    showShelf();
+    return;
+  }
+  const bookId = match[1];
+  const chapterParam = match[2] !== undefined ? parseInt(match[2], 10) : null;
+  try {
+    await renderBook(bookId, chapterParam);
+  } catch (error) {
+    showToast(error.message || '打开失败');
+    history.replaceState(null, '', location.pathname + location.search);
+    showShelf();
+  }
+}
+
+async function renderBook(bookId, chapterParam) {
+  const isNewBook = !state.book || state.book.id !== bookId;
+  if (isNewBook) {
+    const meta = await api(`/api/book/${bookId}`);
+    state.book = meta;
+    state.chapter = -1;
+    state.renderedFor = '';
+    state.tocBuiltFor = '';
+    state.search = { q: '', hits: [], total: 0, pos: -1 };
+    state.searchRanges = [];
+    clearSearchHighlights();
+    clearNode($('#searchResults'));
+    $('#searchSummary').textContent = '';
+    $('#searchNav').hidden = true;
+    $('#searchInput').value = '';
+    $('#tocFilter').value = '';
+    $('#chapter').innerHTML = '';
+    $('#chapterLoading').hidden = true;
+    stopTts();
+    stopAutoScroll();
+    buildToc();
+    setReaderChrome();
+    showReader();
+  }
+
+  const book = state.book;
+  const chapterCount = book.chapters.length;
+  if (!chapterCount) throw new Error('这本书没有章节');
+
+  const saved = book.progress || { chapter: 0, ratio: 0 };
+  const target = chapterParam === null
+    ? clamp(saved.chapter || 0, 0, chapterCount - 1)
+    : clamp(chapterParam, 0, chapterCount - 1);
+  const restorePoint = chapterParam === null && target === (saved.chapter || 0)
+    ? saved
+    : null;
+
+  if (state.renderedFor !== `${bookId}:${target}`) {
+    await loadChapter(target, { progress: restorePoint, save: false });
+    saveProgressDebounced();
+  } else if (state.chapter !== target) {
+    state.chapter = target;
+  }
+
+  showReader();
+  setReaderChrome();
+  const canonical = `#/book/${bookId}/${state.chapter}`;
+  if (location.hash !== canonical) {
+    history.replaceState(null, '', canonical);
+  }
+}
+
+/* ------------------------------ chapter --------------------------------- */
+
+async function loadChapter(index, options = {}) {
+  if (!state.book) return;
+  const book = state.book;
+  if (index < 0 || index >= book.chapters.length) return;
+  if (state.tts.active) stopTts();
+
+  const token = ++state.chapterToken;
+  const loading = $('#chapterLoading');
+  loading.hidden = false;
+  $('#chapter').classList.add('is-loading');
+
+  let data;
+  try {
+    data = await api(`/api/book/${book.id}/chapter/${index}`);
+  } catch (error) {
+    loading.hidden = true;
+    $('#chapter').classList.remove('is-loading');
+    if (token === state.chapterToken) throw error;
+    return;
+  }
+  if (token !== state.chapterToken) return;
+
+  state.chapter = index;
+  state.renderedFor = `${book.id}:${index}`;
+  $('#chapter').innerHTML = data.html || '<p>这一章没有正文。</p>';
+  $('#chapter').classList.remove('is-loading');
+  loading.hidden = true;
+  book.progress = {
+    chapter: index,
+    ratio: (options.progress && options.progress.ratio) || options.ratio || 0,
+    block: options.progress ? options.progress.block : undefined,
+    anchor: options.progress ? options.progress.anchor : '',
+  };
+
+  // Attach small accessibility touches to images.
+  $$('#chapter img').forEach((img) => {
+    if (!img.alt) img.alt = '';
+  });
+
+  setReaderChrome();
+  buildToc();
+
+  if (state.search.q) {
+    applySearchHighlight();
+  }
+
+  const area = $('#scrollArea');
+  if (options.progress) {
+    restoreProgress(options.progress);
+  } else if (options.ratio != null) {
+    restoreScroll(options.ratio);
+  } else {
+    area.scrollTop = 0;
+  }
+  if (state.auto.active) {
+    // A freshly rendered chapter is briefly shorter than its final layout
+    // (images, fonts). Do not mistake that for the end of the chapter.
+    state.auto.settleUntil = performance.now() + 900;
+    state.auto.last = performance.now();
+  }
+  updateProgressBar();
+  document.dispatchEvent(
+    new CustomEvent('shiye:chapter', { detail: { book: state.book, chapter: index } })
+  );
+
+  if (options.save !== false) saveProgressDebounced();
+}
+
+function restoreProgress(progress) {
+  const area = $('#scrollArea');
+  const target = progress && typeof progress === 'object' ? progress : { ratio: 0 };
+  const block = Number(target.block);
+  const anchor = target.anchor || '';
+  const apply = () => {
+    const children = articleChildren();
+    if (Number.isInteger(block) && block >= 0 && block < children.length) {
+      const element = children[block];
+      const text = (element.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!anchor || text.includes(anchor)) {
+        const areaRect = area.getBoundingClientRect();
+        const rect = element.getBoundingClientRect();
+        area.scrollTop += rect.top - areaRect.top - 18;
+        return;
+      }
+    }
+    const max = area.scrollHeight - area.clientHeight;
+    if (max > 0) area.scrollTop = clamp(Number(target.ratio) || 0, 0, 1) * max;
+  };
+  clearTimeout(restoreTimer);
+  requestAnimationFrame(() => {
+    apply();
+    requestAnimationFrame(apply);
+  });
+  restoreTimer = setTimeout(apply, 350);
+}
+
+function restoreScroll(ratio) {
+  restoreProgress({ ratio });
+}
+
+async function goChapter(index, options = {}) {
+  if (!state.book) return;
+  const count = state.book.chapters.length;
+  if (index < 0 || index >= count) return;
+  closeDrawers();
+  if (index === state.chapter) {
+    $('#scrollArea').scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  if (options.remember !== false) rememberReturnPoint();
+  await saveProgressNow();
+  const target = `#/book/${state.book.id}/${index}`;
+  history.replaceState(null, '', target);
+  try {
+    await renderBook(state.book.id, index);
+    if (state.returnPoint) showReturnChip();
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+function rememberReturnPoint() {
+  if (!state.book || state.chapter < 0 || $('#readerView').hidden || state.auto.active) {
+    return;
+  }
+  if (state.returnPoint) return;
+  const block = visibleBlockIndex();
+  state.returnPoint = {
+    bookId: state.book.id,
+    chapter: state.chapter,
+    ratio: currentRatio(),
+    block,
+    anchor: blockAnchor(block),
+    title: state.book.title || '',
+  };
+}
+
+function showReturnChip() {
+  const chip = $('#returnChip');
+  if (!state.returnPoint || !state.book) return;
+  const samePlace =
+    state.returnPoint.bookId === state.book.id &&
+    state.returnPoint.chapter === state.chapter;
+  if (samePlace) {
+    chip.hidden = true;
+    return;
+  }
+  chip.hidden = false;
+  clearTimeout(state.returnTimer);
+  state.returnTimer = setTimeout(() => {
+    chip.hidden = true;
+  }, 20000);
+}
+
+function hideReturnChip() {
+  clearTimeout(state.returnTimer);
+  const chip = $('#returnChip');
+  if (chip) chip.hidden = true;
+}
+
+function waitForRendered(bookId, chapter, timeout = 5000) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (state.renderedFor === `${bookId}:${chapter}` || Date.now() - started > timeout) {
+        clearInterval(timer);
+        resolve();
+      }
+    }, 80);
+  });
+}
+
+async function restoreReturnPoint() {
+  const point = state.returnPoint;
+  if (!point) return;
+  hideReturnChip();
+  state.returnPoint = null;
+  if (!state.book || state.book.id !== point.bookId) {
+    location.hash = `#/book/${point.bookId}/${point.chapter}`;
+    await waitForRendered(point.bookId, point.chapter);
+    restoreProgress(point);
+  } else if (state.chapter !== point.chapter) {
+    await loadChapter(point.chapter, { progress: point, save: false });
+    restoreProgress(point);
+  } else {
+    restoreProgress(point);
+  }
+  saveProgressDebounced();
+}
+
+function setReaderChrome() {
+  const book = state.book;
+  if (!book) return;
+  const count = book.chapters.length;
+  const chapter = count ? book.chapters[clamp(state.chapter, 0, count - 1)] : null;
+  $('#readerBookTitle').textContent = book.title || '未命名';
+  $('#readerChapterTitle').textContent = chapter ? chapter.title : '';
+  const current = Math.max(0, state.chapter);
+  $('#chapterPos').textContent = count ? `第 ${current + 1} / ${count} 章` : '';
+  $('#prevChapter').disabled = state.chapter <= 0;
+  $('#nextChapter').disabled = state.chapter >= count - 1;
+  document.title = `${book.title || '阅读'} · 拾页`;
+  updateProgressBar();
+}
+
+function buildToc() {
+  const list = $('#tocList');
+  if (!state.book) return;
+  const chapters = state.book.chapters;
+  if (!chapters.length) {
+    clearNode(list);
+    list.append(el('p', 'toc-empty', '这本书还没有目录。'));
+    state.tocBuiltFor = '';
+    return;
+  }
+
+  if (state.tocBuiltFor !== state.book.id) {
+    clearNode(list);
+    chapters.forEach((chapter, index) => {
+      const button = el('button', 'toc-item');
+      button.type = 'button';
+      button.dataset.index = String(index);
+      button.append(el('span', 'toc-num', String(index + 1).padStart(2, '0')));
+      button.append(document.createTextNode(chapter.title || `第 ${index + 1} 章`));
+      button.addEventListener('click', () => {
+        goChapter(index);
+      });
+      list.append(button);
+    });
+    state.tocBuiltFor = state.book.id;
+  }
+
+  list.querySelectorAll('.toc-sub').forEach((sub) => sub.remove());
+  list.querySelectorAll('.toc-item').forEach((button) => {
+    button.classList.toggle('active', Number(button.dataset.index) === state.chapter);
+  });
+
+  const active = list.querySelector('.toc-item.active');
+  if (active) {
+    const chapter = chapters[state.chapter] || {};
+    const extraHeadings = (chapter.headings || []).filter((heading) => {
+      const title = (heading.title || '').trim();
+      return (
+        title &&
+        title !== (chapter.title || '').trim() &&
+        title !== (state.book.title || '').trim()
+      );
+    });
+    let anchor = active;
+    extraHeadings.forEach((heading) => {
+      const sub = el('button', `toc-sub level-${heading.level}`, heading.title);
+      sub.type = 'button';
+      sub.addEventListener('click', () => {
+        closeDrawers();
+        const target = document.getElementById(heading.id);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      anchor.after(sub);
+      anchor = sub;
+    });
+    requestAnimationFrame(() => active.scrollIntoView({ block: 'center' }));
+  }
+  applyTocFilter();
+}
+
+function applyTocFilter() {
+  const input = $('#tocFilter');
+  if (!input || !state.book) return;
+  const query = input.value.trim().toLowerCase();
+  const items = $$('#tocDrawer .toc-item');
+  let visible = 0;
+  items.forEach((item) => {
+    const show = !query || (item.textContent || '').toLowerCase().includes(query);
+    item.hidden = !show;
+    if (show) visible += 1;
+  });
+  $$('#tocDrawer .toc-sub').forEach((sub) => {
+    sub.hidden = Boolean(query);
+  });
+  $('#tocHint').textContent = query
+    ? `匹配 ${visible} / ${items.length} 章`
+    : `共 ${items.length} 章`;
+}
+
+function updateProgressBar() {
+  if (!state.book) return;
+  const count = Math.max(1, state.book.chapters.length);
+  const ratio = currentRatio();
+  const overall = ((Math.max(0, state.chapter) + ratio) / count) * 100;
+  $('#progressFill').style.width = `${clamp(overall, 0, 100).toFixed(2)}%`;
+}
+
+function currentRatio() {
+  const area = $('#scrollArea');
+  const max = area.scrollHeight - area.clientHeight;
+  if (max <= 0) return 0;
+  return clamp(area.scrollTop / max, 0, 1);
+}
+
+function progressPayload() {
+  const block = visibleBlockIndex();
+  return {
+    chapter: Math.max(0, state.chapter),
+    ratio: Number(currentRatio().toFixed(5)),
+    block,
+    anchor: blockAnchor(block),
+  };
+}
+
+function saveProgressDebounced() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveProgressNow();
+  }, 700);
+}
+
+function saveProgressNow(useBeacon = false) {
+  clearTimeout(saveTimer);
+  if (!state.book || state.chapter < 0) return Promise.resolve();
+  const payload = progressPayload();
+  state.book.progress = payload;
+  const summary = state.books.find((item) => item.id === state.book.id);
+  if (summary) summary.progress = payload;
+
+  const url = `/api/book/${state.book.id}/progress`;
+  if (useBeacon && navigator.sendBeacon) {
+    try {
+      navigator.sendBeacon(url, new Blob([JSON.stringify(payload)], { type: 'application/json' }));
+    } catch {
+      /* ignore */
+    }
+    return Promise.resolve();
+  }
+  return fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
+/* ------------------------------- search --------------------------------- */
+
+function openSearch() {
+  openDrawer('searchDrawer');
+  const input = $('#searchInput');
+  if (state.search.q && !input.value) input.value = state.search.q;
+  requestAnimationFrame(() => input.focus());
+  if (state.search.hits.length) renderSearchResults();
+}
+
+async function runSearch(rawQuery) {
+  const query = (rawQuery || '').trim();
+  if (!state.book) return;
+  if (!query) {
+    state.search = { q: '', hits: [], total: 0, pos: -1 };
+    state.searchRanges = [];
+    clearSearchHighlights();
+    clearNode($('#searchResults'));
+    $('#searchSummary').textContent = '输入关键词，搜索整本书。';
+    $('#searchNav').hidden = true;
+    return;
+  }
+  $('#searchSummary').textContent = '搜索中…';
+  try {
+    const data = await api(
+      `/api/book/${state.book.id}/search?q=${encodeURIComponent(query)}`
+    );
+    state.search = {
+      q: query,
+      hits: data.hits || [],
+      total: data.total || 0,
+      pos: -1,
+    };
+    renderSearchResults();
+    if (state.search.hits.length) {
+      await jumpToHit(0);
+    } else {
+      state.searchRanges = [];
+      clearSearchHighlights();
+      $('#searchSummary').textContent = `没有找到「${query}」`;
+      $('#searchNav').hidden = true;
+    }
+  } catch (error) {
+    $('#searchSummary').textContent = error.message;
+  }
+}
+
+function renderSearchResults() {
+  const container = $('#searchResults');
+  clearNode(container);
+  const { hits, total, q } = state.search;
+  $('#searchSummary').textContent = hits.length
+    ? `共 ${total} 处匹配${total > hits.length ? `，显示前 ${hits.length} 条` : ''}`
+    : q
+      ? `没有找到「${q}」`
+      : '';
+  $('#searchNav').hidden = hits.length < 2;
+
+  hits.forEach((hit, index) => {
+    const button = el('button', 'hit');
+    button.type = 'button';
+    button.classList.toggle('active', index === state.search.pos);
+    button.append(el('span', 'hit-title', hit.title || ''));
+    const snippet = el('span', 'hit-text');
+    snippet.append(document.createTextNode(hit.before || ''));
+    snippet.append(el('mark', '', hit.match || ''));
+    snippet.append(document.createTextNode(hit.after || ''));
+    button.append(snippet);
+    button.addEventListener('click', () => {
+      jumpToHit(index);
+    });
+    container.append(button);
+  });
+
+  const active = container.querySelector('.hit.active');
+  if (active) active.scrollIntoView({ block: 'nearest' });
+}
+
+async function jumpToHit(index) {
+  const search = state.search;
+  if (!state.book || !search.hits.length) return;
+  const pos = ((index % search.hits.length) + search.hits.length) % search.hits.length;
+  search.pos = pos;
+  const hit = search.hits[pos];
+  rememberReturnPoint();
+
+  if (hit.chapter !== state.chapter || state.renderedFor !== `${state.book.id}:${hit.chapter}`) {
+    await loadChapter(hit.chapter, { ratio: 0, save: false });
+  }
+  renderSearchResults();
+
+  const ranges = collectSearchRanges(search.q);
+  state.searchRanges = ranges;
+  if (!ranges.length) return;
+  const rangeIndex = clamp(hit.index, 0, ranges.length - 1);
+  paintHighlights(ranges, rangeIndex);
+  scrollToRange(ranges[rangeIndex]);
+  showReturnChip();
+  saveProgressDebounced();
+}
+
+function collectSearchRanges(query) {
+  const article = $('#chapter');
+  const needle = (query || '').toLowerCase();
+  if (!needle) return [];
+  const ranges = [];
+  const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+      const parent = node.parentElement;
+      if (parent && parent.closest('script, style')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  let node = walker.nextNode();
+  let budget = 1200;
+  while (node && budget > 0) {
+    const haystack = node.nodeValue.toLowerCase();
+    let from = 0;
+    while (budget > 0) {
+      const found = haystack.indexOf(needle, from);
+      if (found < 0) break;
+      const range = document.createRange();
+      range.setStart(node, found);
+      range.setEnd(node, found + needle.length);
+      ranges.push(range);
+      budget -= 1;
+      from = found + needle.length;
+    }
+    node = walker.nextNode();
+  }
+  return ranges;
+}
+
+function paintHighlights(ranges, currentIndex) {
+  if (!window.CSS || !CSS.highlights || typeof Highlight === 'undefined') return;
+  if (ranges.length) {
+    CSS.highlights.set('search', new Highlight(...ranges.slice(0, 900)));
+  } else {
+    CSS.highlights.delete('search');
+  }
+  if (currentIndex >= 0 && ranges[currentIndex]) {
+    CSS.highlights.set('search-current', new Highlight(ranges[currentIndex]));
+  } else {
+    CSS.highlights.delete('search-current');
+  }
+}
+
+function clearSearchHighlights() {
+  if (!window.CSS || !CSS.highlights) return;
+  CSS.highlights.delete('search');
+  CSS.highlights.delete('search-current');
+}
+
+function applySearchHighlight() {
+  if (!state.search.q) return [];
+  const ranges = collectSearchRanges(state.search.q);
+  state.searchRanges = ranges;
+  let currentIndex = -1;
+  const active = state.search.hits[state.search.pos];
+  if (active && active.chapter === state.chapter && ranges.length) {
+    currentIndex = clamp(active.index, 0, ranges.length - 1);
+  }
+  paintHighlights(ranges, currentIndex);
+  return ranges;
+}
+
+function scrollToRange(range) {
+  if (!range) return;
+  const area = $('#scrollArea');
+  const rect = range.getBoundingClientRect();
+  const areaRect = area.getBoundingClientRect();
+  area.scrollTop += rect.top - areaRect.top - area.clientHeight * 0.3;
+}
+
+/* ------------------------------- drawers -------------------------------- */
+
+function openDrawer(drawerId) {
+  closeDrawers();
+  const drawer = document.getElementById(drawerId);
+  if (!drawer) return;
+  drawer.classList.add('open');
+  drawer.setAttribute('aria-hidden', 'false');
+  $('#scrim').hidden = false;
+  hideSelectionToolbar();
+  stopAutoScroll();
+  if (drawerId === 'tocDrawer' && window.innerWidth > 760) {
+    requestAnimationFrame(() => $('#tocFilter').focus());
+  }
+}
+
+function closeDrawers() {
+  $$('.drawer.open').forEach((drawer) => {
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+  });
+  $('#scrim').hidden = true;
+}
+
+/* ------------------------------ selection -------------------------------- */
+
+let selectionTimer = null;
+
+function scheduleSelectionCheck() {
+  clearTimeout(selectionTimer);
+  selectionTimer = setTimeout(checkSelection, 60);
+}
+
+function checkSelection() {
+  if ($('#readerView').hidden) return;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+    hideSelectionToolbar();
+    return;
+  }
+  const text = selection.toString().trim();
+  if (!text) {
+    hideSelectionToolbar();
+    return;
+  }
+  const range = selection.getRangeAt(0);
+  const article = $('#chapter');
+  if (!article.contains(range.commonAncestorContainer)) {
+    hideSelectionToolbar();
+    return;
+  }
+  state.selText = text;
+
+  const toolbar = $('#selToolbar');
+  toolbar.hidden = false;
+  const rect = range.getBoundingClientRect();
+  const width = toolbar.offsetWidth;
+  const height = toolbar.offsetHeight;
+  let left = rect.left + rect.width / 2 - width / 2;
+  left = clamp(left, 8, window.innerWidth - width - 8);
+  let top = rect.top - height - 9;
+  if (top < 8) top = rect.bottom + 9;
+  toolbar.style.left = `${left}px`;
+  toolbar.style.top = `${top}px`;
+}
+
+function hideSelectionToolbar() {
+  const toolbar = $('#selToolbar');
+  if (toolbar) toolbar.hidden = true;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.append(textarea);
+    textarea.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    textarea.remove();
+    return ok;
+  }
+}
+
+/* --------------------------------- TTS ----------------------------------- */
+
+const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
+
+function ttsSupported() {
+  return Boolean(synth && 'SpeechSynthesisUtterance' in window);
+}
+
+function collectTtsBlocks() {
+  const nodes = $$(
+    '#chapter p, #chapter h1, #chapter h2, #chapter h3, #chapter h4, #chapter li, #chapter blockquote, #chapter figcaption, #chapter td, #chapter pre',
+    document
+  );
+  return nodes.filter((node) => {
+    if (node.classList.contains('tts-active')) return false;
+    if (!node.textContent || !node.textContent.trim()) return false;
+    if (node.querySelector('p, h1, h2, h3, h4, li, blockquote, td, figcaption, pre')) return false;
+    return true;
+  });
+}
+
+function firstVisibleBlockIndex(blocks) {
+  const area = $('#scrollArea');
+  const areaRect = area.getBoundingClientRect();
+  const threshold = areaRect.top + 90;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const rect = blocks[i].getBoundingClientRect();
+    if (rect.bottom > threshold) return i;
+  }
+  return 0;
+}
+
+function pickVoice() {
+  if (!synth) return null;
+  const voices = synth.getVoices();
+  if (!voices.length) return null;
+  if (state.tts.voice) {
+    const found = voices.find((voice) => voice.name === state.tts.voice);
+    if (found) return found;
+  }
+  return (
+    voices.find((voice) => /^zh[-_]/i.test(voice.lang)) ||
+    voices.find((voice) => /chinese|mandarin|cmn/i.test(`${voice.name} ${voice.lang}`)) ||
+    null
+  );
+}
+
+function populateVoices() {
+  if (!synth) return;
+  const select = $('#ttsVoice');
+  if (!select) return;
+  const all = synth.getVoices();
+  const chinese = all.filter((voice) =>
+    /^zh[-_]/i.test(voice.lang) || /chinese|mandarin|cmn/i.test(`${voice.name} ${voice.lang}`)
+  );
+  const list = chinese.length ? chinese : all;
+  const wanted = state.tts.voice || localStorage.getItem('shiye.voice') || '';
+  clearNode(select);
+  const auto = el('option', '', '默认');
+  auto.value = '';
+  select.append(auto);
+  list.forEach((voice) => {
+    const option = el('option', '', `${voice.name}${voice.lang ? ` · ${voice.lang}` : ''}`);
+    option.value = voice.name;
+    select.append(option);
+  });
+  if (wanted && list.some((voice) => voice.name === wanted)) {
+    select.value = wanted;
+    state.tts.voice = wanted;
+  } else {
+    select.value = '';
+    state.tts.voice = '';
+  }
+}
+
+function clearActiveBlocks() {
+  $$('#chapter .tts-active').forEach((node) => node.classList.remove('tts-active'));
+}
+
+function showTtsBar(label) {
+  $('#ttsLabel').textContent = label || '朗读中';
+  $('#ttsBar').hidden = false;
+  $('#ttsPause').textContent = '暂停';
+}
+
+function hideTtsBar() {
+  $('#ttsBar').hidden = true;
+}
+
+function startTts(options = {}) {
+  if (!ttsSupported()) {
+    showToast('当前浏览器不支持语音朗读，建议使用 Edge 或 Chrome');
+    return;
+  }
+  stopAutoScroll();
+  stopTts();
+  state.tts.rate = parseFloat($('#ttsRate')?.value || '1') || 1;
+  if (options.text) {
+    speakSelectionText(options.text);
+    return;
+  }
+  const blocks = collectTtsBlocks();
+  if (!blocks.length) {
+    showToast('这一章没有可朗读的文字');
+    return;
+  }
+  state.tts.active = true;
+  state.tts.paused = false;
+  state.tts.selectionMode = false;
+  state.tts.autoAdvance = options.autoAdvance !== false;
+  state.tts.blocks = blocks;
+  state.tts.index = options.fromStart ? 0 : firstVisibleBlockIndex(blocks);
+  state.tts.token += 1;
+  showTtsBar('朗读中 · 本章');
+  speakCurrentBlock();
+}
+
+function speakCurrentBlock() {
+  const tts = state.tts;
+  if (!tts.active) return;
+  if (tts.index >= tts.blocks.length) {
+    advanceTtsChapter();
+    return;
+  }
+  const token = tts.token;
+  const block = tts.blocks[tts.index];
+  const text = (block.textContent || '').replace(/\s+/g, ' ').trim();
+  if (!text) {
+    tts.index += 1;
+    speakCurrentBlock();
+    return;
+  }
+  clearActiveBlocks();
+  block.classList.add('tts-active');
+  block.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = 'zh-CN';
+  utterance.rate = tts.rate;
+  const voice = pickVoice();
+  if (voice) utterance.voice = voice;
+  utterance.onend = () => {
+    if (token !== tts.token) return;
+    block.classList.remove('tts-active');
+    tts.index += 1;
+    speakCurrentBlock();
+  };
+  utterance.onerror = (event) => {
+    if (token !== tts.token) return;
+    block.classList.remove('tts-active');
+    if (event.error === 'interrupted' || event.error === 'canceled') return;
+    tts.index += 1;
+    speakCurrentBlock();
+  };
+  tts.utterance = utterance;
+  synth.speak(utterance);
+}
+
+function speakSelectionText(text) {
+  const tts = state.tts;
+  const content = (text || '').trim().slice(0, 8000);
+  if (!content) return;
+  tts.active = true;
+  tts.paused = false;
+  tts.selectionMode = true;
+  tts.autoAdvance = false;
+  tts.blocks = [];
+  tts.index = 0;
+  tts.token += 1;
+  showTtsBar('朗读选中内容');
+  const token = tts.token;
+  const utterance = new SpeechSynthesisUtterance(content);
+  utterance.lang = 'zh-CN';
+  utterance.rate = tts.rate;
+  const voice = pickVoice();
+  if (voice) utterance.voice = voice;
+  utterance.onend = () => {
+    if (token === tts.token) finishTts();
+  };
+  utterance.onerror = (event) => {
+    if (token !== tts.token) return;
+    if (event.error !== 'interrupted' && event.error !== 'canceled') {
+      showToast('朗读失败，可能是系统缺少中文语音');
+    }
+    finishTts();
+  };
+  tts.utterance = utterance;
+  synth.speak(utterance);
+}
+
+function toggleTtsPause() {
+  const tts = state.tts;
+  if (!tts.active || !synth) return;
+  if (tts.paused) {
+    synth.resume();
+    tts.paused = false;
+    $('#ttsPause').textContent = '暂停';
+  } else {
+    synth.pause();
+    tts.paused = true;
+    $('#ttsPause').textContent = '继续';
+  }
+}
+
+function stopTts() {
+  const tts = state.tts;
+  tts.token += 1;
+  tts.active = false;
+  tts.paused = false;
+  tts.selectionMode = false;
+  tts.autoAdvance = false;
+  tts.blocks = [];
+  tts.index = 0;
+  if (synth) synth.cancel();
+  clearActiveBlocks();
+  hideTtsBar();
+}
+
+function finishTts() {
+  const tts = state.tts;
+  tts.token += 1;
+  tts.active = false;
+  tts.paused = false;
+  tts.selectionMode = false;
+  tts.autoAdvance = false;
+  tts.blocks = [];
+  tts.index = 0;
+  clearActiveBlocks();
+  hideTtsBar();
+}
+
+function advanceTtsChapter() {
+  const tts = state.tts;
+  if (
+    !tts.autoAdvance ||
+    tts.selectionMode ||
+    !state.book ||
+    state.chapter >= state.book.chapters.length - 1
+  ) {
+    if (state.book && state.chapter >= state.book.chapters.length - 1) {
+      showToast('已经读完最后一章');
+    }
+    finishTts();
+    return;
+  }
+  const token = ++tts.token;
+  tts.active = false;
+  tts.paused = false;
+  if (synth) synth.cancel();
+  clearActiveBlocks();
+  hideTtsBar();
+  goChapter(state.chapter + 1, { remember: false })
+    .then(() => {
+      if (token === tts.token && tts.autoAdvance) {
+        startTts({ fromStart: true, autoAdvance: true });
+      }
+    })
+    .catch(() => {});
+}
+
+function restartTts() {
+  const tts = state.tts;
+  if (!tts.active || !synth) return;
+  if (tts.selectionMode) return;
+  tts.token += 1;
+  synth.cancel();
+  tts.paused = false;
+  $('#ttsPause').textContent = '暂停';
+  speakCurrentBlock();
+}
+
+/* ----------------------------- auto scroll ------------------------------- */
+
+function setAutoButton(active) {
+  const button = $('#autoBtn');
+  if (button) button.classList.toggle('active', active);
+}
+
+function startAutoScroll() {
+  if (!state.book || $('#readerView').hidden) return;
+  clearTimeout(restoreTimer);
+  const area = $('#scrollArea');
+  const max = area.scrollHeight - area.clientHeight;
+  if (max <= 2) {
+    showToast('这一章还不够长，暂时不用自动滚动');
+    return;
+  }
+  if (area.scrollTop >= max - 2) {
+    if (state.chapter < state.book.chapters.length - 1) {
+      goChapter(state.chapter + 1, { remember: false })
+        .then(() => startAutoScroll())
+        .catch(() => {});
+    } else {
+      showToast('已经读到最后一章');
+    }
+    return;
+  }
+  if (state.tts.active) stopTts();
+  state.auto.active = true;
+  state.auto.last = performance.now();
+  state.auto.busy = false;
+  state.auto.settleUntil = performance.now() + 250;
+  state.auto.lastSave = performance.now();
+  area.style.scrollBehavior = 'auto';
+  setAutoButton(true);
+  cancelAnimationFrame(state.auto.raf);
+  state.auto.raf = requestAnimationFrame(autoScrollStep);
+  showToast('自动滚动中 · 按 A 或滚轮暂停', 1800);
+}
+
+function autoScrollStep(now) {
+  const auto = state.auto;
+  if (!auto.active) return;
+  const area = $('#scrollArea');
+  const max = area.scrollHeight - area.clientHeight;
+  const dt = clamp((now - auto.last) / 1000, 0, 0.1);
+  auto.last = now;
+  if (max > 0) {
+    area.scrollTop = Math.min(max, area.scrollTop + settings.autoSpeed * dt);
+  }
+  if (now - auto.lastSave > 5000) {
+    auto.lastSave = now;
+    saveProgressNow();
+  }
+  if (max > 0 && area.scrollTop >= max - 0.5 && now >= auto.settleUntil) {
+    if (state.chapter < state.book.chapters.length - 1 && !auto.busy) {
+      auto.busy = true;
+      goChapter(state.chapter + 1, { remember: false })
+        .then(() => {
+          auto.busy = false;
+          auto.last = performance.now();
+        })
+        .catch(() => {
+          auto.busy = false;
+          stopAutoScroll();
+        });
+    } else if (!auto.busy) {
+      stopAutoScroll();
+      showToast('已经读到最后一章');
+      return;
+    }
+  }
+  auto.raf = requestAnimationFrame(autoScrollStep);
+}
+
+function stopAutoScroll() {
+  const auto = state.auto;
+  const wasActive = auto.active;
+  auto.active = false;
+  auto.busy = false;
+  auto.settleUntil = 0;
+  auto.lastSave = 0;
+  if (auto.raf) cancelAnimationFrame(auto.raf);
+  auto.raf = 0;
+  if (wasActive) {
+    $('#scrollArea').style.scrollBehavior = '';
+    saveProgressDebounced();
+  }
+  setAutoButton(false);
+}
+
+function toggleAutoScroll() {
+  if (state.auto.active) {
+    stopAutoScroll();
+  } else {
+    startAutoScroll();
+  }
+}
+
+/* ------------------------------- lightbox -------------------------------- */
+
+function openLightbox(img) {
+  stopAutoScroll();
+  const src = img.currentSrc || img.src;
+  $('#lightboxImg').src = src;
+  $('#lightboxImg').alt = img.alt || '';
+  $('#lightboxCap').textContent = img.alt || '';
+  const save = $('#lightboxSave');
+  if (save) {
+    save.href = src;
+    let name = 'image';
+    try {
+      name = decodeURIComponent(src.split('?')[0].split('#')[0].split('/').pop() || 'image');
+    } catch {
+      name = 'image';
+    }
+    save.download = name;
+  }
+  $('#lightbox').hidden = false;
+}
+
+function closeLightbox() {
+  $('#lightbox').hidden = true;
+  $('#lightboxImg').src = '';
+}
+
+/* -------------------------------- import --------------------------------- */
+
+function setImportStatus(message, kind) {
+  const box = $('#importStatus');
+  const text = $('#importStatusText');
+  box.hidden = false;
+  box.classList.remove('error', 'success');
+  if (kind === 'error') box.classList.add('error');
+  if (kind === 'success') box.classList.add('success');
+  text.textContent = message;
+  const spinner = box.querySelector('.spinner');
+  if (spinner) spinner.style.display = kind === 'busy' ? '' : 'none';
+}
+
+function hideImportStatus() {
+  $('#importStatus').hidden = true;
+}
+
+function setImporting(value, cancelable = false) {
+  state.importing = value;
+  $('#urlBtn').disabled = value;
+  $('#fileBtn').disabled = value;
+  $('#folderBtn').disabled = value;
+  $('#pasteTextBtn').disabled = value;
+  const cancel = $('#importCancel');
+  if (cancel) cancel.hidden = !(value && cancelable);
+}
+
+function closeModal(modalId) {
+  const modal = document.getElementById(modalId);
+  if (modal) modal.hidden = true;
+}
+
+function openTextImport(sourceUrl = '') {
+  state.pendingTextUrl = sourceUrl || '';
+  $('#textImportTitle').value = '';
+  $('#textImportText').value = '';
+  $('#textImportModal').hidden = false;
+  setTimeout(() => $('#textImportText').focus(), 60);
+}
+
+async function saveTextImport() {
+  const text = $('#textImportText').value;
+  if (text.trim().length < 20) {
+    showToast('正文太短，至少需要 20 个字');
+    return;
+  }
+  const button = $('#saveTextImport');
+  button.disabled = true;
+  button.textContent = '保存中…';
+  try {
+    const book = await api('/api/import/text', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: $('#textImportTitle').value.trim(),
+        text,
+        url: state.pendingTextUrl,
+      }),
+    });
+    closeModal('textImportModal');
+    setImportStatus(
+      book.duplicate ? `《${book.title}》已在书架` : `已导入《${book.title}》`,
+      'success'
+    );
+    refreshLibrary();
+    setTimeout(hideImportStatus, 2600);
+    openBook(book.id);
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = '保存为书';
+  }
+}
+
+async function importUrl(url) {
+  if (state.importing) return;
+  setImporting(true);
+  setImportStatus('正在抓取正文和图片…文章较长时需要十几秒', 'busy');
+  try {
+    const book = await api('/api/import/url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+    $('#urlInput').value = '';
+    setImportStatus(
+      book.duplicate ? `《${book.title}》已在书架，直接打开` : `已导入《${book.title}》`,
+      'success'
+    );
+    refreshLibrary();
+    setTimeout(hideImportStatus, 2600);
+    openBook(book.id);
+  } catch (error) {
+    setImportStatus(error.message, 'error');
+    if (/没有提取到正文|抓不到|禁止抓取/.test(error.message)) {
+      openTextImport(url);
+    }
+  } finally {
+    setImporting(false);
+  }
+}
+
+function singleImportFile(path) {
+  return /\.(epub|txt|md|markdown|zip)$/i.test(path || '');
+}
+
+function uploadFiles(items) {
+  if (state.importing || !items.length) return;
+  if (items.length > 5000) {
+    showToast('文件太多了，请分批导入');
+    return;
+  }
+  const singles = [];
+  const batch = [];
+  items.forEach((item) => {
+    const path = item.path || item.file.name;
+    if (singleImportFile(path)) singles.push([item]);
+    else batch.push(item);
+  });
+  const groups = singles.slice();
+  if (batch.length) groups.push(batch);
+  if (!groups.length) return;
+  state.uploadCanceled = false;
+  setImporting(true, true);
+  runUploadGroups(groups);
+}
+
+async function runUploadGroups(groups) {
+  let lastImported = null;
+  let duplicates = 0;
+  try {
+    for (let index = 0; index < groups.length; index += 1) {
+      if (state.uploadCanceled) break;
+      setImportStatus(
+        groups.length > 1 ? `正在导入第 ${index + 1} / ${groups.length} 个…` : '正在上传…',
+        'busy'
+      );
+      const data = await uploadGroup(groups[index], index, groups.length);
+      if (!data || data.canceled) break;
+      if (data.duplicate) {
+        duplicates += 1;
+        setImportStatus(`《${data.title}》已在书架`, 'success');
+      } else {
+        lastImported = data;
+        setImportStatus(`已导入《${data.title}》`, 'success');
+      }
+    }
+    if (state.uploadCanceled) {
+      setImportStatus('已取消导入', 'error');
+    } else if (lastImported) {
+      refreshLibrary();
+      setTimeout(hideImportStatus, 2600);
+      openBook(lastImported.id);
+    } else if (duplicates) {
+      refreshLibrary();
+      setTimeout(hideImportStatus, 2600);
+    }
+  } catch (error) {
+    setImportStatus(error.message, 'error');
+  } finally {
+    setImporting(false);
+  }
+}
+
+function uploadGroup(items, index, total) {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    const paths = items.map((item) => item.path || item.file.name);
+    form.append('paths', JSON.stringify(paths));
+    items.forEach((item, itemIndex) => {
+      form.append('files', item.file, paths[itemIndex]);
+    });
+
+    const xhr = new XMLHttpRequest();
+    state.uploadXhr = xhr;
+    xhr.open('POST', '/api/import/upload');
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total) {
+        const percent = Math.round((event.loaded / event.total) * 100);
+        setImportStatus(
+          total > 1
+            ? `正在上传 ${index + 1}/${total} · ${percent}%`
+            : `正在上传 ${percent}%`,
+          'busy'
+        );
+      }
+    };
+    xhr.upload.onload = () => {
+      setImportStatus(
+        total > 1 ? `第 ${index + 1}/${total} 个解析中…` : '上传完成，正在解析排版…',
+        'busy'
+      );
+    };
+    xhr.onload = () => {
+      state.uploadXhr = null;
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data.id) {
+        resolve(data);
+      } else {
+        reject(new Error(data.error || `导入失败（HTTP ${xhr.status}）`));
+      }
+    };
+    xhr.onerror = () => {
+      state.uploadXhr = null;
+      reject(new Error('上传失败，请确认阅读器还在运行'));
+    };
+    xhr.onabort = () => {
+      state.uploadXhr = null;
+      state.uploadCanceled = true;
+      resolve({ canceled: true });
+    };
+    xhr.send(form);
+  });
+}
+
+function inputFiles(input) {
+  const files = Array.from(input.files || []);
+  return files.map((file) => ({
+    file,
+    path: file.webkitRelativePath || file.name,
+  }));
+}
+
+async function walkEntry(entry, prefix, output) {
+  if (!entry) return;
+  if (entry.isFile) {
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    output.push({ file, path: prefix + file.name });
+    return;
+  }
+  if (entry.isDirectory) {
+    const reader = entry.createReader();
+    while (true) {
+      const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+      if (!batch.length) break;
+      for (const child of batch) {
+        await walkEntry(child, `${prefix}${entry.name}/`, output);
+      }
+    }
+  }
+}
+
+async function handleDrop(event) {
+  const transfer = event.dataTransfer;
+  if (!transfer) return;
+  const output = [];
+  const items = Array.from(transfer.items || []);
+  if (items.length && items[0].webkitGetAsEntry) {
+    for (const item of items) {
+      const entry = item.webkitGetAsEntry();
+      if (entry) await walkEntry(entry, '', output);
+    }
+  }
+  if (!output.length) {
+    Array.from(transfer.files || []).forEach((file) => {
+      output.push({ file, path: file.webkitRelativePath || file.name });
+    });
+  }
+  if (output.length) {
+    uploadFiles(output);
+    return;
+  }
+  const text = transfer.getData('text/uri-list') || transfer.getData('text/plain');
+  const url = extractUrl(text);
+  if (url) {
+    importUrl(url);
+  } else {
+    showToast('没有识别到文件或网页链接');
+  }
+}
+
+function dragPayloadKind(event) {
+  const transfer = event.dataTransfer;
+  if (!transfer || !transfer.types) return '';
+  const types = Array.from(transfer.types);
+  if (types.includes('Files')) return 'files';
+  if (types.includes('text/uri-list')) return 'link';
+  if (!$('#shelfView').hidden && types.includes('text/plain')) return 'link';
+  return '';
+}
+
+async function pasteFromClipboard() {
+  try {
+    const text = await navigator.clipboard.readText();
+    const url = extractUrl(text);
+    if (!url) {
+      showToast('剪贴板里没有找到网址');
+      return;
+    }
+    $('#urlInput').value = url;
+    $('#urlInput').focus();
+    showToast('网址已填入，按回车抓取', 1800);
+  } catch {
+    showToast('浏览器不允许读取剪贴板，请用 Ctrl+V 粘贴到输入框');
+  }
+}
+
+async function quitReader() {
+  if (!window.confirm('退出阅读器？下次需要重新双击启动。')) return;
+  try {
+    const response = await fetch('/api/shutdown', { method: 'POST' });
+    if (!response.ok) throw new Error('shutdown failed');
+    stopAutoScroll();
+    stopTts();
+    closeDrawers();
+    closeLightbox();
+    document.body.style.overflow = 'hidden';
+    $('#quitOverlay').hidden = false;
+  } catch {
+    showToast('退出失败，请关闭启动窗口');
+  }
+}
+
+/* ------------------------------ categories ------------------------------- */
+
+function categoryStats() {
+  const counts = new Map();
+  let uncategorized = 0;
+  state.books.forEach((book) => {
+    const category = (book.category || '').trim();
+    if (category) {
+      counts.set(category, (counts.get(category) || 0) + 1);
+    } else {
+      uncategorized += 1;
+    }
+  });
+  return {
+    counts,
+    uncategorized,
+    names: Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')),
+  };
+}
+
+function openCategoryModal(book) {
+  state.categoryBook = book;
+  $('#categoryBookTitle').textContent = `《${book.title || '未命名'}》`;
+  $('#categoryNewInput').value = '';
+  renderCategoryOptions();
+  $('#categoryModal').hidden = false;
+  setTimeout(() => $('#categoryNewInput').focus(), 60);
+}
+
+function renderCategoryOptions() {
+  const box = $('#categoryOptions');
+  clearNode(box);
+  const book = state.categoryBook;
+  if (!book) return;
+  const { counts, uncategorized, names } = categoryStats();
+  const current = (book.category || '').trim();
+
+  const none = el('button', 'category-chip', `未分类 (${uncategorized})`);
+  none.type = 'button';
+  none.classList.toggle('active', !current);
+  none.addEventListener('click', () => assignCategory(''));
+  box.append(none);
+
+  names.forEach((name) => {
+    const chip = el('button', 'category-chip', `${name} (${counts.get(name)})`);
+    chip.type = 'button';
+    chip.classList.toggle('active', name === current);
+    chip.addEventListener('click', () => assignCategory(name));
+    box.append(chip);
+  });
+}
+
+async function assignCategory(rawCategory) {
+  const book = state.categoryBook;
+  if (!book) return;
+  const category = (rawCategory || '').trim().slice(0, 24);
+  if (category === 'all' || category === '__uncat__') {
+    showToast('这个分类名被系统占用了');
+    return;
+  }
+  try {
+    const data = await api(`/api/book/${book.id}/category`, {
+      method: 'PUT',
+      body: JSON.stringify({ category }),
+    });
+    book.category = data.category || '';
+    const summary = state.books.find((item) => item.id === book.id);
+    if (summary) summary.category = book.category;
+    $('#categoryModal').hidden = true;
+    state.categoryBook = null;
+    renderShelf();
+    showToast(category ? `已归入「${category}」` : '已移到未分类');
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+function createCategory() {
+  const value = $('#categoryNewInput').value.trim();
+  if (!value) {
+    showToast('先输入一个分类名');
+    return;
+  }
+  assignCategory(value);
+}
+
+/* ------------------------------ bind events ------------------------------ */
+
+let selectionBound = false;
+
+function bindEvents() {
+  // Theme + settings
+  $('#themeToggleShelf').addEventListener('click', cycleTheme);
+  $('#continueBtn').addEventListener('click', () => {
+    const latest = state.books.find((book) => book.lastReadAt) || state.books[0];
+    if (latest) openBook(latest.id);
+  });
+
+  $('#shelfSearch').addEventListener('input', (event) => {
+    state.shelfQuery = event.target.value;
+    renderShelf();
+  });
+  $('#shelfSort').addEventListener('change', (event) => {
+    state.shelfSort = event.target.value;
+    try {
+      localStorage.setItem('shiye.sort', state.shelfSort);
+    } catch {
+      /* ignore */
+    }
+    renderShelf();
+  });
+  $('#shelfCategory').addEventListener('change', (event) => {
+    state.shelfCategory = event.target.value;
+    try {
+      localStorage.setItem('shiye.category', state.shelfCategory);
+    } catch {
+      /* ignore */
+    }
+    renderShelf();
+  });
+  $('#clearShelfFilter').addEventListener('click', () => {
+    state.shelfQuery = '';
+    state.shelfCategory = 'all';
+    $('#shelfSearch').value = '';
+    try {
+      localStorage.setItem('shiye.category', 'all');
+    } catch {
+      /* ignore */
+    }
+    renderShelf();
+    $('#shelfSearch').focus();
+  });
+  $('#categoryCreate').addEventListener('click', createCategory);
+  $('#categoryNewInput').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      createCategory();
+    }
+  });
+  $('#categoryClear').addEventListener('click', () => assignCategory(''));
+  $('#pasteBtn').addEventListener('click', pasteFromClipboard);
+  $('#quitBtn').addEventListener('click', quitReader);
+
+  $('#themeGrid').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-theme]');
+    if (!button) return;
+    settings.theme = button.dataset.theme;
+    applySettings();
+    persistSettings();
+  });
+  $('#fontSeg').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-font]');
+    if (!button) return;
+    settings.font = button.dataset.font;
+    applySettings();
+    persistSettings();
+  });
+  $('#sizeRange').addEventListener('input', (event) => {
+    settings.size = parseInt(event.target.value, 10);
+    applySettings();
+    persistSettings();
+  });
+  $('#lineRange').addEventListener('input', (event) => {
+    settings.line = parseFloat(event.target.value);
+    applySettings();
+    persistSettings();
+  });
+  $('#widthRange').addEventListener('input', (event) => {
+    settings.width = parseInt(event.target.value, 10);
+    applySettings();
+    persistSettings();
+  });
+  $('#autoSpeedRange').addEventListener('input', (event) => {
+    settings.autoSpeed = parseInt(event.target.value, 10) || 60;
+    applySettings();
+    persistSettings();
+  });
+
+  // Shelf import
+  $('#urlForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const url = $('#urlInput').value.trim();
+    if (!url) {
+      $('#urlInput').focus();
+      return;
+    }
+    importUrl(url);
+  });
+  $('#fileBtn').addEventListener('click', () => $('#fileInput').click());
+  $('#folderBtn').addEventListener('click', () => $('#folderInput').click());
+  $('#pasteTextBtn').addEventListener('click', () => openTextImport(''));
+  $('#saveTextImport').addEventListener('click', saveTextImport);
+  $('#importCancel').addEventListener('click', () => {
+    if (!state.importing) return;
+    state.uploadCanceled = true;
+    setImportStatus('正在取消…', 'busy');
+    if (state.uploadXhr) {
+      try {
+        state.uploadXhr.abort();
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+  $$('[data-close]').forEach((button) => {
+    button.addEventListener('click', () => closeModal(button.dataset.close));
+  });
+  $$('.modal').forEach((modal) => {
+    modal.addEventListener('click', (event) => {
+      if (event.target === modal) modal.hidden = true;
+    });
+  });
+  $('#fileInput').addEventListener('change', (event) => {
+    const items = inputFiles(event.target);
+    event.target.value = '';
+    uploadFiles(items);
+  });
+  $('#folderInput').addEventListener('change', (event) => {
+    const items = inputFiles(event.target);
+    event.target.value = '';
+    uploadFiles(items);
+  });
+
+  // Drag & drop (files, folders, or a dragged web link)
+  window.addEventListener('dragenter', (event) => {
+    if (!dragPayloadKind(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    $('#dropOverlay').hidden = false;
+  });
+  window.addEventListener('dragover', (event) => {
+    if (dragPayloadKind(event)) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    }
+  });
+  window.addEventListener('dragleave', (event) => {
+    if (!dragPayloadKind(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) $('#dropOverlay').hidden = true;
+  });
+  window.addEventListener('drop', (event) => {
+    const kind = dragPayloadKind(event);
+    if (!kind) {
+      // Never let a text drag navigate the reader away from the page.
+      if (event.dataTransfer && event.dataTransfer.types &&
+          Array.from(event.dataTransfer.types).includes('text/plain')) {
+        event.preventDefault();
+      }
+      return;
+    }
+    event.preventDefault();
+    dragDepth = 0;
+    $('#dropOverlay').hidden = true;
+    handleDrop(event);
+  });
+
+  // Paste a URL anywhere on the shelf to import it directly.
+  document.addEventListener('paste', (event) => {
+    if (!$('#readerView').hidden || state.importing) return;
+    if (isTypingTarget(event.target)) return;
+    const text = (event.clipboardData && event.clipboardData.getData('text/plain')) || '';
+    const url = extractUrl(text);
+    if (!url) return;
+    event.preventDefault();
+    $('#urlInput').value = url;
+    importUrl(url);
+  });
+
+  // Reader navigation
+  $('#backBtn').addEventListener('click', () => {
+    saveProgressNow();
+    location.hash = '';
+  });
+  $('#prevChapter').addEventListener('click', () => goChapter(state.chapter - 1));
+  $('#nextChapter').addEventListener('click', () => goChapter(state.chapter + 1));
+  $('#returnChip').addEventListener('click', restoreReturnPoint);
+  $('#tocBtn').addEventListener('click', () => openDrawer('tocDrawer'));
+  $('#searchBtn').addEventListener('click', openSearch);
+  $('#settingsBtn').addEventListener('click', () => openDrawer('settingsDrawer'));
+  $('#ttsBtn').addEventListener('click', () => {
+    if (state.tts.active) {
+      stopTts();
+    } else {
+      startTts();
+    }
+  });
+  $('#autoBtn').addEventListener('click', toggleAutoScroll);
+  $('#scrim').addEventListener('click', closeDrawers);
+  $$('.drawer-close').forEach((button) => button.addEventListener('click', closeDrawers));
+
+  // Search
+  $('#searchForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    runSearch($('#searchInput').value);
+  });
+  $('#prevHit').addEventListener('click', () => jumpToHit(state.search.pos - 1));
+  $('#nextHit').addEventListener('click', () => jumpToHit(state.search.pos + 1));
+
+  // TOC filter / jump
+  $('#tocFilter').addEventListener('input', applyTocFilter);
+  $('#tocFilter').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (!state.book) return;
+    const value = event.target.value.trim();
+    if (/^\d+$/.test(value)) {
+      const index = parseInt(value, 10) - 1;
+      if (index >= 0 && index < state.book.chapters.length) {
+        event.target.value = '';
+        goChapter(index);
+        return;
+      }
+    }
+    applyTocFilter();
+    const visible = $$('#tocDrawer .toc-item').filter((item) => !item.hidden);
+    if (visible.length === 1) {
+      goChapter(parseInt(visible[0].dataset.index, 10));
+    } else if (!visible.length) {
+      showToast('没有匹配的章节');
+    }
+  });
+
+  // TTS controls
+  $('#ttsPause').addEventListener('click', toggleTtsPause);
+  $('#ttsStop').addEventListener('click', stopTts);
+  $('#ttsRate').addEventListener('change', (event) => {
+    state.tts.rate = parseFloat(event.target.value) || 1;
+    if (state.tts.active) restartTts();
+  });
+  $('#ttsVoice').addEventListener('change', (event) => {
+    state.tts.voice = event.target.value;
+    try {
+      localStorage.setItem('shiye.voice', state.tts.voice);
+    } catch {
+      /* ignore */
+    }
+    if (state.tts.active) restartTts();
+  });
+
+  // Selection toolbar
+  $('#chapter').addEventListener('mouseup', scheduleSelectionCheck);
+  $('#chapter').addEventListener('keyup', scheduleSelectionCheck);
+  document.addEventListener('selectionchange', scheduleSelectionCheck);
+  $('#selToolbar').addEventListener('mousedown', (event) => event.preventDefault());
+  $('#selToolbar').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-act]');
+    if (!button) return;
+    const action = button.dataset.act;
+    const text = state.selText;
+    if (!text) return;
+    if (action === 'copy') {
+      const ok = await copyText(text);
+      showToast(ok ? '已复制' : '复制失败');
+      hideSelectionToolbar();
+    } else if (action === 'highlight') {
+      hideSelectionToolbar();
+      if (window.ShiyeFeatures && window.ShiyeFeatures.openHighlight) {
+        window.ShiyeFeatures.openHighlight();
+      }
+    } else if (action === 'speak') {
+      hideSelectionToolbar();
+      startTts({ text });
+    } else if (action === 'search') {
+      window.open(
+        `https://www.bing.com/search?q=${encodeURIComponent(text.slice(0, 80))}`,
+        '_blank',
+        'noopener'
+      );
+      hideSelectionToolbar();
+    }
+  });
+
+  // Images / in-book links
+  $('#chapter').addEventListener('click', (event) => {
+    const link = event.target.closest('a');
+    if (link && $('#chapter').contains(link)) {
+      const href = link.getAttribute('href') || '';
+      if (href.startsWith('#epub-')) {
+        event.preventDefault();
+        const rest = href.slice(6);
+        const separator = rest.indexOf('::');
+        const token = separator >= 0 ? rest.slice(0, separator) : rest;
+        const anchor = separator >= 0 ? rest.slice(separator + 2) : '';
+        const index = state.book && state.book.linkMap ? state.book.linkMap[token] : undefined;
+        if (Number.isInteger(index)) {
+          rememberReturnPoint();
+          goChapter(index, { remember: false }).then(() => {
+            if (anchor) {
+              const target = document.getElementById(anchor);
+              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+            showReturnChip();
+          });
+        }
+        return;
+      }
+      if (href.startsWith('#')) {
+        const target = document.getElementById(href.slice(1));
+        if (target) {
+          event.preventDefault();
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        return;
+      }
+    }
+    const img = event.target.closest('img');
+    if (img && $('#chapter').contains(img)) openLightbox(img);
+  });
+  $('#lightbox').addEventListener('click', (event) => {
+    if (event.target.closest('.lightbox-actions')) return;
+    closeLightbox();
+  });
+  $('#lightboxClose').addEventListener('click', (event) => {
+    event.stopPropagation();
+    closeLightbox();
+  });
+
+  // Scroll / progress
+  const area = $('#scrollArea');
+  area.addEventListener('scroll', () => {
+    hideSelectionToolbar();
+    if (!progressRaf) {
+      progressRaf = requestAnimationFrame(() => {
+        progressRaf = 0;
+        updateProgressBar();
+      });
+    }
+    saveProgressDebounced();
+  });
+  area.addEventListener('pointerdown', () => {
+    clearTimeout(restoreTimer);
+    stopAutoScroll();
+  });
+  area.addEventListener('wheel', () => {
+    if (state.auto.active) stopAutoScroll();
+  }, { passive: true });
+  area.addEventListener('touchstart', () => {
+    if (state.auto.active) stopAutoScroll();
+  }, { passive: true });
+
+  // Keyboard
+  document.addEventListener('keydown', (event) => {
+    if ($('#readerView').hidden) {
+      if (
+        event.key === '/' &&
+        !isTypingTarget(event.target) &&
+        !event.metaKey && !event.ctrlKey && !event.altKey
+      ) {
+        event.preventDefault();
+        $('#shelfSearch').focus();
+      }
+      return;
+    }
+    if (isTypingTarget(event.target)) {
+      if (event.key === 'Escape') event.target.blur();
+      return;
+    }
+    if ((event.target.tagName || '').toLowerCase() === 'button') return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+    if (event.key === 'Escape') {
+      if (!$('#lightbox').hidden) {
+        closeLightbox();
+      } else if ($('#scrim').hidden === false) {
+        closeDrawers();
+      } else if (!$('#selToolbar').hidden) {
+        hideSelectionToolbar();
+      } else {
+        saveProgressNow();
+        location.hash = '';
+      }
+      return;
+    }
+
+    if (event.key === 'ArrowLeft') {
+      if (window.getSelection() && !window.getSelection().isCollapsed) return;
+      event.preventDefault();
+      stopAutoScroll();
+      goChapter(state.chapter - 1);
+    } else if (event.key === 'ArrowRight') {
+      if (window.getSelection() && !window.getSelection().isCollapsed) return;
+      event.preventDefault();
+      stopAutoScroll();
+      goChapter(state.chapter + 1);
+    } else if (event.key === ' ') {
+      event.preventDefault();
+      stopAutoScroll();
+      const delta = (event.shiftKey ? -1 : 1) * area.clientHeight * 0.86;
+      area.scrollBy({ top: delta, behavior: 'smooth' });
+    } else if (event.key === 'j' || event.key === 'J') {
+      stopAutoScroll();
+      area.scrollBy({ top: area.clientHeight * 0.86, behavior: 'smooth' });
+    } else if (event.key === 'k' || event.key === 'K') {
+      stopAutoScroll();
+      area.scrollBy({ top: -area.clientHeight * 0.86, behavior: 'smooth' });
+    } else if (event.key === 'a' || event.key === 'A') {
+      toggleAutoScroll();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      stopAutoScroll();
+      area.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      stopAutoScroll();
+      area.scrollTo({ top: area.scrollHeight, behavior: 'smooth' });
+    } else if (event.key === 't' || event.key === 'T') {
+      cycleTheme();
+    } else if (event.key === '/') {
+      event.preventDefault();
+      openSearch();
+    }
+  });
+
+  // Save on leave / hide
+  window.addEventListener('beforeunload', () => saveProgressNow(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') saveProgressNow(true);
+  });
+  window.addEventListener('resize', hideSelectionToolbar);
+  window.addEventListener('hashchange', route);
+}
+
+/* --------------------------------- init ---------------------------------- */
+
+function init() {
+  applySettings();
+  bindEvents();
+  populateVoices();
+  if (synth) {
+    synth.onvoiceschanged = populateVoices;
+    setTimeout(populateVoices, 600);
+  }
+  route();
+}
+
+window.Shiye = {
+  state,
+  api,
+  $,
+  $$,
+  el,
+  showToast,
+  showShelf,
+  openBook,
+  loadChapter,
+  goChapter,
+  rememberReturnPoint,
+  restoreReturnPoint,
+  restoreProgress,
+  visibleBlockIndex,
+  blockAnchor,
+  currentRatio,
+  saveProgressNow,
+  saveProgressDebounced,
+  refreshLibrary,
+  renderShelf,
+  closeDrawers,
+  closeModal,
+  openTextImport,
+  openDrawer,
+  waitForRendered,
+  showReturnChip,
+  hideReturnChip,
+  startAutoScroll,
+  stopAutoScroll,
+  toggleAutoScroll,
+  startTts,
+  stopTts,
+  getBook: () => state.book,
+};
+
+init();

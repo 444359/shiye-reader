@@ -1,0 +1,19 @@
+# local reader data (books, notes, stats, logs, LAN token)
+data/
+
+# build output: portable runtime and zip are published as GitHub Release assets
+dist/
+build_cache/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
