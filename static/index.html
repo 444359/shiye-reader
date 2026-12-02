@@ -44,7 +44,7 @@
         <div class="import-divider"><span>或导入本地书</span></div>
         <div class="import-actions">
           <button class="btn ghost" id="fileBtn" type="button">
-            <span class="btn-glyph">▤</span> 选择 EPUB / HTML / TXT / ZIP
+            <span class="btn-glyph">▤</span> 选择电子书 / 文档 / 压缩包
           </button>
           <button class="btn ghost" id="folderBtn" type="button">
             <span class="btn-glyph">▦</span> 选择整个文件夹
@@ -81,7 +81,10 @@
       <div class="shelf-section">
         <div class="shelf-title-row">
           <h2>我的书架 <span class="count" id="bookCount"></span></h2>
-          <button id="continueBtn" class="btn subtle" type="button" hidden>继续上次阅读</button>
+          <div class="shelf-title-actions">
+            <button id="continueBtn" class="btn subtle" type="button" hidden>继续上次阅读</button>
+            <button id="manageBtn" class="btn subtle" type="button" hidden>管理</button>
+          </div>
         </div>
         <div class="shelf-filter-row" id="shelfFilterRow" hidden>
           <label class="shelf-search">
@@ -106,7 +109,7 @@
           </div>
           <h3>书架还是空的</h3>
           <p>粘贴一篇文章网址，或导入一本带图片的小说，<br>它就会安静地待在这里。</p>
-          <p class="empty-tip">支持 EPUB、TXT、HTML 文件夹、ZIP 压缩包</p>
+          <p class="empty-tip">支持 EPUB、TXT / Markdown、DOCX、FB2、RTF、HTML、ZIP / TAR 压缩包和文件夹</p>
         </div>
       </div>
 
@@ -118,6 +121,16 @@
           <button class="foot-link" id="quitBtn" type="button">退出阅读器</button>
         </span>
       </footer>
+
+      <div id="manageBar" class="manage-bar" hidden>
+        <span class="manage-count" id="manageCount">已选 0 本</span>
+        <div class="manage-actions">
+          <button class="btn ghost" id="manageSelectAll" type="button">全选</button>
+          <button class="btn ghost" id="manageMove" type="button">移动到分组</button>
+          <button class="btn danger" id="manageDelete" type="button">删除</button>
+          <button class="btn ghost" id="manageCancel" type="button">取消</button>
+        </div>
+      </div>
     </section>
 
     <!-- ================= 阅读器 ================= -->
@@ -129,17 +142,19 @@
           <span id="readerChapterTitle"></span>
         </div>
         <div class="reader-actions">
-          <button class="icon-btn" id="tocBtn" title="目录" aria-label="目录">☰</button>
+          <button class="icon-btn top-secondary" id="tocBtn" title="目录" aria-label="目录">☰</button>
           <button class="icon-btn" id="searchBtn" title="搜索（/）" aria-label="搜索">⌕</button>
           <button class="icon-btn" id="ttsBtn" title="朗读" aria-label="朗读">◉</button>
           <button class="icon-btn" id="autoBtn" title="自动滚动（A）" aria-label="自动滚动">⇣</button>
-          <button class="icon-btn text-icon" id="settingsBtn" title="排版" aria-label="排版设置">Aa</button>
+          <button class="icon-btn text-icon top-secondary" id="settingsBtn" title="排版" aria-label="排版设置">Aa</button>
         </div>
         <div class="reading-progress" aria-hidden="true"><i id="progressFill"></i></div>
       </header>
 
       <main id="scrollArea" class="scroll-area" tabindex="-1">
-        <article id="chapter" class="prose"></article>
+        <div id="pageViewport" class="page-viewport">
+          <article id="chapter" class="prose"></article>
+        </div>
         <div id="chapterLoading" class="chapter-loading" hidden>
           <span class="spinner"></span> 正在翻页…
         </div>
@@ -150,6 +165,17 @@
         </nav>
         <div class="reader-foot">— 读到这里，歇一歇 —</div>
       </main>
+
+      <footer id="readerBottom" class="reader-bottom">
+        <button class="bar-btn" id="barTocBtn" type="button" aria-label="目录">☰<span>目录</span></button>
+        <button class="bar-btn bar-chapter" id="barPrevChapter" type="button" aria-label="上一章">‹<span>上一章</span></button>
+        <label class="bar-progress">
+          <input id="barProgress" type="range" min="0" max="1000" step="1" value="0" aria-label="阅读进度">
+          <span id="barPageLabel"></span>
+        </label>
+        <button class="bar-btn bar-chapter" id="barNextChapter" type="button" aria-label="下一章"><span>下一章</span>›</button>
+        <button class="bar-btn" id="barSettingsBtn" type="button" aria-label="排版设置">Aa<span>设置</span></button>
+      </footer>
 
       <aside id="tocDrawer" class="drawer left" aria-hidden="true">
         <div class="drawer-head">
@@ -217,6 +243,13 @@
             <input id="widthRange" type="range" min="500" max="1000" step="10">
           </div>
           <div class="setting-group">
+            <label>翻页方式</label>
+            <div class="seg" id="modeSeg">
+              <button type="button" data-mode="paged" class="active">左右翻页</button>
+              <button type="button" data-mode="scroll">上下滚动</button>
+            </div>
+          </div>
+          <div class="setting-group">
             <label>自动滚动速度 <output id="autoSpeedVal"></output></label>
             <input id="autoSpeedRange" type="range" min="20" max="200" step="10">
           </div>
@@ -228,11 +261,12 @@
           <div class="setting-group">
             <label>快捷键</label>
             <p class="shortcut-help">
-              <kbd>←</kbd><kbd>→</kbd> 切换章节<br>
-              <kbd>空格</kbd> / <kbd>J</kbd><kbd>K</kbd> 翻页<br>
-              <kbd>A</kbd> 自动滚动 · <kbd>Home</kbd><kbd>End</kbd> 章首章尾<br>
+              <kbd>←</kbd><kbd>→</kbd> 上一页 / 下一页<br>
+              <kbd>[</kbd><kbd>]</kbd> 上一章 / 下一章<br>
+              <kbd>空格</kbd> / <kbd>Shift</kbd>+<kbd>空格</kbd> 翻页<br>
+              <kbd>A</kbd> 自动滚动 · <kbd>Home</kbd><kbd>End</kbd> 页首页尾<br>
               <kbd>T</kbd> 换主题 · <kbd>/</kbd> 搜索<br>
-              <kbd>Esc</kbd> 关闭面板 / 返回书架
+              <kbd>Esc</kbd> 收起工具栏 / 返回书架
             </p>
           </div>
         </div>
@@ -344,14 +378,25 @@
   </aside>
 
   <div id="scrim" class="scrim" hidden></div>
+  <div id="bookMenuScrim" class="menu-scrim" hidden></div>
+  <div id="bookMenu" class="book-menu" role="menu" aria-hidden="true" hidden>
+    <div class="book-menu-head">
+      <strong id="bookMenuTitle"></strong>
+      <span id="bookMenuMeta"></span>
+    </div>
+    <button type="button" role="menuitem" data-book-action="read">继续阅读</button>
+    <button type="button" role="menuitem" data-book-action="category">移动到分组</button>
+    <button type="button" role="menuitem" data-book-action="select">选择</button>
+    <button type="button" role="menuitem" class="danger" data-book-action="delete">删除</button>
+  </div>
 
-  <input type="file" id="fileInput" accept=".epub,.html,.htm,.xhtml,.zip,.txt,.md,.markdown" multiple hidden>
+  <input type="file" id="fileInput" accept=".epub,.html,.htm,.xhtml,.zip,.tar,.tgz,.tbz2,.txz,.gz,.txt,.text,.md,.markdown,.docx,.fb2,.rtf,.mht,.mhtml" multiple hidden>
   <input type="file" id="folderInput" webkitdirectory multiple hidden>
   <div id="dropOverlay" class="drop-overlay" hidden>
     <div class="drop-card">
       <div class="drop-icon">↓</div>
       <strong>松手，收进书架</strong>
-      <span>EPUB / HTML / ZIP / 文件夹，或网页链接</span>
+      <span>EPUB / DOCX / TXT / ZIP / 文件夹，或网页链接</span>
     </div>
   </div>
   <div id="categoryModal" class="modal" hidden>
@@ -384,6 +429,19 @@
       <div class="modal-actions">
         <button class="btn ghost" type="button" data-close="textImportModal">取消</button>
         <button class="btn primary" id="saveTextImport" type="button">保存为书</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="confirmModal" class="modal" hidden>
+    <div class="modal-card confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+      <div class="modal-head">
+        <h3 id="confirmTitle">确认删除</h3>
+      </div>
+      <p class="confirm-message" id="confirmMessage"></p>
+      <div class="modal-actions">
+        <button class="btn ghost" id="confirmCancel" type="button">取消</button>
+        <button class="btn danger" id="confirmOk" type="button">删除</button>
       </div>
     </div>
   </div>

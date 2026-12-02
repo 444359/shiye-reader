@@ -30,8 +30,13 @@ APP_FILES = [
     "htmlutil.py",
     "importer.py",
     "html_import.py",
+    "book_import.py",
     "epub_import.py",
     "text_import.py",
+    "docx_import.py",
+    "fb2_import.py",
+    "rtf_import.py",
+    "mht_import.py",
     "assets_local.py",
     "bookbuild.py",
 ]

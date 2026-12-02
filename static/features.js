@@ -369,18 +369,23 @@
 
   function scrollToAnnotation(annotation) {
     const article = chapterElement();
-    const block = article.children[Number(annotation.block) || 0];
+    const blockIndex = Number(annotation.block) || 0;
+    const block = article.children[blockIndex];
     if (!block) return false;
     const range = rangeFromOffsets(
       block,
       Number(annotation.start) || 0,
       Number(annotation.end) || 0
     );
-    const area = $('#scrollArea');
+    if (S.scrollToBlock) {
+      S.scrollToBlock(blockIndex, '', { save: false });
+      return true;
+    }
     if (!range) {
       block.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return true;
     }
+    const area = $('#scrollArea');
     const rect = range.getBoundingClientRect();
     const areaRect = area.getBoundingClientRect();
     area.scrollTop += rect.top - areaRect.top - area.clientHeight * 0.32;
@@ -1053,6 +1058,7 @@
     startAmbient,
     stopAmbient,
     setSleep,
+    updateFocus,
   };
 
   init();

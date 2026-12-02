@@ -9,12 +9,22 @@ import re
 import bookbuild
 import net
 
+CHAPTER_UNITS = "章节卷回部集篇话册"
+NUMERALS = "0-9零〇一二三四五六七八九十百千万两"
 CHAPTER_RE = re.compile(
-    r"^\s*(第[0-9零一二三四五六七八九十百千万两〇]+[章节卷回部集篇]|chapter\s+\d+)",
+    r"^\s*[【\[（(]?\s*(?:"
+    rf"第[{NUMERALS}]+[{CHAPTER_UNITS}]"
+    r"|序章|楔子|引子|前言|序言|序\s*[:：]|尾声|后记|终章|大结局|番外|外传"
+    r"|chapter\s+\d+|part\s+\d+|volume\s+\d+"
+    r")",
     re.I,
 )
 MD_HEADING_RE = re.compile(r"^\s{0,3}(#{1,3})\s+(.+?)\s*$")
 CHUNK_SIZE = 12000
+MAX_HEADING_LEN = 60
+# A heading never follows a half-finished sentence. These are the characters
+# that make a line look finished; "：" "，" "；" deliberately stay out.
+TERMINAL_CHARS = "。！？!?….\"'”’』」）)】]》>"
 
 
 def _clean_md_inline(text: str) -> str:
@@ -24,12 +34,31 @@ def _clean_md_inline(text: str) -> str:
     return text
 
 
+def is_chapter_heading(line: str, prev_line: str = "", prev_was_heading: bool = False) -> bool:
+    """Whether a stripped line starts a new chapter.
+
+    Body text sometimes begins a line with "第二十六节记载：" because the
+    source wrapped a sentence there. If the previous line has no sentence
+    ending, treat the candidate as a continuation instead of a heading.
+    """
+    if not line or len(line) > MAX_HEADING_LEN:
+        return False
+    if not CHAPTER_RE.match(line):
+        return False
+    if prev_line and not prev_was_heading:
+        if prev_line[-1] not in TERMINAL_CHARS:
+            return False
+    return True
+
+
 def _split_txt(text: str) -> list[tuple[str, str]]:
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     sections: list[tuple[str, list[str]]] = []
     title = ""
     buffer: list[str] = []
     found_heading = False
+    prev_line = ""
+    prev_heading = False
 
     def flush() -> None:
         if any(line.strip() for line in buffer):
@@ -38,12 +67,20 @@ def _split_txt(text: str) -> list[tuple[str, str]]:
 
     for line in lines:
         stripped = line.strip()
-        if CHAPTER_RE.match(stripped) and len(stripped) <= 60:
+        if is_chapter_heading(stripped, prev_line, prev_heading):
             found_heading = True
             flush()
             title = stripped
+            prev_heading = True
         else:
             buffer.append(line)
+            if stripped:
+                prev_heading = False
+        if stripped:
+            prev_line = stripped
+        else:
+            # A blank line ends the previous sentence: a heading may follow.
+            prev_line = ""
     flush()
 
     if not found_heading and sections:
@@ -79,6 +116,11 @@ def _split_md(text: str) -> list[tuple[str, str]]:
     return [(chapter_title, "\n".join(lines_)) for chapter_title, lines_ in sections]
 
 
+def split_sections(text: str, markdown: bool = False) -> list[tuple[str, str]]:
+    """Split text into (chapter title, chapter text) pairs."""
+    return _split_md(text) if markdown else _split_txt(text)
+
+
 def _chunk(text: str) -> list[tuple[str, str]]:
     lines = text.split("\n")
     chunks: list[list[str]] = []
@@ -101,7 +143,8 @@ def _chunk(text: str) -> list[tuple[str, str]]:
     ]
 
 
-def _chapter_html(text: str, markdown: bool) -> tuple[str, str]:
+def chapter_html(text: str, markdown: bool = False) -> tuple[str, str]:
+    """Return (chapter html, searchable plain text) for one chapter body."""
     if markdown:
         paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     else:
@@ -112,6 +155,16 @@ def _chapter_html(text: str, markdown: bool) -> tuple[str, str]:
     for paragraph in paragraphs:
         parts.append(f"<p>{html.escape(paragraph)}</p>")
     return "".join(parts), "\n".join(paragraphs)
+
+
+def chapter_payload(title: str, text: str, markdown: bool = False) -> dict:
+    chapter_html_text, plain = chapter_html(text, markdown)
+    return {
+        "title": (title or "正文").strip() or "正文",
+        "html": chapter_html_text,
+        "text": plain,
+        "headings": [],
+    }
 
 
 def import_text(
@@ -126,7 +179,7 @@ def import_text(
         raise bookbuild.ImportFailed("这段文字是空的")
     lower = (filename or "").lower()
     markdown = lower.endswith(".md") or lower.endswith(".markdown")
-    sections = _split_md(text) if markdown else _split_txt(text)
+    sections = split_sections(text, markdown)
 
     first_line = next((line.strip() for line in text.split("\n") if line.strip()), "")
     first_line_title = re.sub(r"^#{1,3}\s*", "", first_line).strip()
@@ -143,29 +196,24 @@ def import_text(
         ):
             sections = sections[1:]
 
+    file_stem = re.sub(r"\.(txt|md|markdown|text)$", "", filename or "", flags=re.I).strip()
+    file_stem = re.sub(r"^[\s\d]+[._\-、 ]+", "", file_stem) or file_stem
+    if sections and sections[0][0] in ("正文", "") and file_stem:
+        sections[0] = (file_stem, sections[0][1])
+
     chapters = []
     for chapter_title, chapter_text in sections:
-        chapter_html, plain = _chapter_html(chapter_text, markdown)
-        if not plain.strip():
-            continue
-        chapters.append(
-            {
-                "title": chapter_title,
-                "html": chapter_html,
-                "text": plain,
-                "headings": [],
-            }
-        )
+        chapter = chapter_payload(chapter_title, chapter_text, markdown)
+        if chapter["text"].strip():
+            chapters.append(chapter)
     if not chapters:
         raise bookbuild.ImportFailed("没有提取到可读的文字")
 
-    first_line = next((line.strip() for line in text.split("\n") if line.strip()), "")
     book_title = (title_hint or "").strip()
     if not book_title and looks_like_title:
         book_title = first_line_title
     if not book_title:
-        stem = re.sub(r"\.(txt|md|markdown)$", "", filename or "", flags=re.I)
-        book_title = stem or "未命名文本"
+        book_title = file_stem or "未命名文本"
 
     identity = "file:" + hashlib.sha1(data).hexdigest()
     return bookbuild.create_book(

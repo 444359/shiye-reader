@@ -197,7 +197,7 @@ def _chapter_from_html(
     chapter_html = htmlutil.serialize_children(content)
     plain = htmlutil.to_plain_text(content)
     chars = htmlutil.count_chars(plain)
-    if chars < 20 and not result.images:
+    if chars < 20 and not result.images and not htmlutil.image_count(content):
         return None
 
     # Link-dump pages (TOC / nav) are not chapters when other files exist.
@@ -234,6 +234,7 @@ def import_folder(
     *,
     fallback_title: str = "",
     hint: str = "",
+    book_title: str = "",
 ) -> dict:
     fs = FileSet(files)
     paths = fs.html_paths()
@@ -278,8 +279,7 @@ def import_folder(
     top_dir = ""
     if "/" in entry:
         top_dir = entry.split("/")[0]
-    book_title = ""
-    if multi and top_dir and top_dir.casefold() not in GENERIC_DIRS:
+    if not book_title and multi and top_dir and top_dir.casefold() not in GENERIC_DIRS:
         book_title = top_dir
     if not book_title:
         book_title = entry_title or fallback_title or (top_dir if top_dir else "") or "本地文章"

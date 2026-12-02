@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import assets_local
+import book_import
 import bookbuild
 import epub_import
 import html_import
@@ -42,7 +43,7 @@ CACHE_DIR = store.DATA_DIR / "cache" / "img"
 MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
-VERSION = "2.0"
+VERSION = "2.1"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -726,16 +727,6 @@ class Handler(BaseHTTPRequestHandler):
 
         names = [name for name, _ in files]
         epubs = [name for name in names if name.lower().endswith(".epub")]
-        zips = [name for name in names if name.lower().endswith(".zip")]
-        texts = [
-            name for name in names
-            if name.lower().endswith((".txt", ".md", ".markdown"))
-        ]
-        if epubs and len(files) == len(epubs) and len(epubs) > 1:
-            return self._error("一次只能导入一本 EPUB，请逐个添加", 422)
-        if texts and len(files) == len(texts) and len(texts) > 1:
-            return self._error("一次只能导入一个文本文件，请逐个添加", 422)
-
         if len(files) == 1 and epubs:
             identity = "file:" + hashlib.sha1(files[0][1]).hexdigest()
             duplicate = store.find_duplicate(identity)
@@ -743,14 +734,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(self._duplicate_payload(duplicate))
 
         try:
-            if len(files) == 1 and epubs:
-                book = epub_import.import_epub(files[0][1], files[0][0])
-            elif len(files) == 1 and zips:
-                book = html_import.import_zip(files[0][1], files[0][0])
-            elif len(files) == 1 and texts:
-                book = text_import.import_text(files[0][1], files[0][0])
+            if len(files) == 1:
+                book = book_import.import_file(files[0][0], files[0][1])
             else:
-                book = html_import.import_folder(files)
+                book = book_import.import_files(files)
         except bookbuild.ImportFailed as exc:
             logger.warning("file import failed: %s", exc)
             return self._json({"error": str(exc)}, 422)

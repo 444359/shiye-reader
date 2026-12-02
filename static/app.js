@@ -9,7 +9,7 @@ const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selec
 
 const THEMES = ['day', 'paper', 'sage', 'dark', 'black'];
 const THEME_LABELS = { day: '日间', paper: '纸色', sage: '护眼', dark: '夜间', black: '纯黑' };
-const DEFAULT_SETTINGS = { theme: 'paper', font: 'serif', size: 19, line: 1.9, width: 720, autoSpeed: 60 };
+const DEFAULT_SETTINGS = { theme: 'paper', font: 'serif', size: 19, line: 1.9, width: 720, autoSpeed: 60, mode: 'paged' };
 
 const PALETTES = [
   ['#6a5142', '#33251e'],
@@ -27,11 +27,24 @@ const state = {
   shelfQuery: '',
   shelfSort: loadShelfSort(),
   shelfCategory: loadShelfCategory(),
+  shelfSelectMode: false,
+  selectedBooks: new Set(),
+  bookMenuBook: null,
+  bookMenuOpenedAt: 0,
+  suppressClickUntil: 0,
+  confirmResolve: null,
   categoryBook: null,
+  categoryBooks: [],
   book: null,
   chapter: -1,
   renderedFor: '',
   chapterToken: 0,
+  paging: { page: 0, pageCount: 1, width: 0, height: 0, ready: false },
+  restoreToken: 0,
+  restoring: false,
+  lastPayload: null,
+  chromeHidden: false,
+  chromeTimer: null,
   search: { q: '', hits: [], total: 0, pos: -1 },
   searchRanges: [],
   auto: { active: false, raf: 0, last: 0, busy: false, settleUntil: 0, lastSave: 0 },
@@ -62,6 +75,9 @@ let progressRaf = 0;
 let toastTimer = null;
 let restoreTimer = null;
 let dragDepth = 0;
+let bookPressTimer = null;
+let bookPressStart = null;
+let pendingRelayoutPosition = null;
 
 /* ------------------------------- helpers -------------------------------- */
 
@@ -122,6 +138,7 @@ function loadSettings() {
     const raw = JSON.parse(localStorage.getItem('shiye.settings') || '{}');
     const merged = { ...DEFAULT_SETTINGS, ...raw };
     if (!THEMES.includes(merged.theme)) merged.theme = DEFAULT_SETTINGS.theme;
+    if (!['paged', 'scroll'].includes(merged.mode)) merged.mode = DEFAULT_SETTINGS.mode;
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -208,6 +225,17 @@ function articleChildren() {
 function visibleBlockIndex() {
   const children = articleChildren();
   if (!children.length) return 0;
+  if (isPaged() && state.paging.ready) {
+    const page = state.paging.page;
+    for (let index = 0; index < children.length; index += 1) {
+      const rects = children[index].getClientRects();
+      for (const rect of rects) {
+        if (rect.width <= 0 && rect.height <= 0) continue;
+        if (pageForClientRect(rect) === page) return index;
+      }
+    }
+    return 0;
+  }
   const areaRect = $('#scrollArea').getBoundingClientRect();
   const threshold = areaRect.top + 70;
   for (let index = 0; index < children.length; index += 1) {
@@ -222,9 +250,387 @@ function blockAnchor(index) {
   return (element.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24);
 }
 
+/* ---------------------------- reading mode ------------------------------ */
+
+function isPaged() {
+  return settings.mode === 'paged';
+}
+
+function applyReaderMode() {
+  const reader = $('#readerView');
+  if (!reader) return;
+  reader.classList.toggle('paged', isPaged());
+  $$('#modeSeg button').forEach((button) => {
+    button.classList.toggle('active', button.dataset.mode === settings.mode);
+  });
+  if (!isPaged()) {
+    const chapter = $('#chapter');
+    if (chapter) {
+      chapter.style.transform = '';
+      chapter.style.width = '';
+      chapter.style.height = '';
+      chapter.style.columnWidth = '';
+    }
+    state.paging.ready = false;
+  }
+  updateProgressBar();
+}
+
+function captureReadingPosition() {
+  if (!state.book || $('#readerView').hidden) return null;
+  const block = visibleBlockIndex();
+  return {
+    chapter: Math.max(0, state.chapter),
+    ratio: currentRatio(),
+    block,
+    anchor: blockAnchor(block),
+  };
+}
+
+function measurePagedLayout() {
+  const area = $('#scrollArea');
+  const chapter = $('#chapter');
+  if (!area || !chapter) return null;
+  area.scrollLeft = 0;
+  area.scrollTop = 0;
+  const style = getComputedStyle(area);
+  const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+  const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+  const availableWidth = Math.max(220, area.clientWidth - padX);
+  const availableHeight = Math.max(220, area.clientHeight - padY);
+  const width = Math.max(220, Math.min(Number(settings.width) || 720, availableWidth));
+  const height = availableHeight;
+  const reader = $('#readerView');
+  if (reader) {
+    reader.style.setProperty('--page-w', `${width}px`);
+    reader.style.setProperty('--page-h', `${height}px`);
+  }
+  chapter.style.width = `${width}px`;
+  chapter.style.height = `${height}px`;
+  chapter.style.columnWidth = `${width}px`;
+  chapter.style.transform = 'translateX(0px)';
+  state.paging.page = 0;
+  void chapter.offsetWidth;
+  const pageCount = Math.max(1, Math.ceil((chapter.scrollWidth - 1) / width));
+  state.paging.width = width;
+  state.paging.height = height;
+  state.paging.pageCount = pageCount;
+  return { width, height, pageCount };
+}
+
+function applyPageTransform() {
+  const chapter = $('#chapter');
+  if (!chapter) return;
+  const area = $('#scrollArea');
+  if (area) area.scrollLeft = 0;
+  const offset = -state.paging.page * state.paging.width;
+  chapter.style.transform = `translateX(${offset}px)`;
+}
+
+function chapterTranslateX() {
+  const chapter = $('#chapter');
+  if (!chapter) return 0;
+  const transform = getComputedStyle(chapter).transform;
+  if (!transform || transform === 'none') return 0;
+  const match = transform.match(/matrix\(([^)]+)\)/);
+  if (!match) return 0;
+  const parts = match[1].split(',').map((part) => parseFloat(part));
+  return parts.length >= 6 ? parts[4] : 0;
+}
+
+function pageForClientRect(rect) {
+  const viewport = $('#pageViewport');
+  if (!viewport || !rect) return 0;
+  const viewRect = viewport.getBoundingClientRect();
+  const width = Math.max(1, state.paging.width);
+  const offset = rect.left - viewRect.left - chapterTranslateX();
+  return clamp(Math.floor(offset / width), 0, Math.max(0, state.paging.pageCount - 1));
+}
+
+function pageForBlock(block, anchor = '') {
+  if (!isPaged() || !state.paging.ready) return 0;
+  const children = articleChildren();
+  let element = children[Number(block)];
+  if (element && anchor) {
+    const text = (element.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text.includes(anchor)) {
+      element = children.find((child) =>
+        (child.textContent || '').replace(/\s+/g, ' ').trim().includes(anchor)
+      );
+    }
+  }
+  if (!element) return 0;
+  const rects = element.getClientRects();
+  for (const rect of rects) {
+    if (rect.width <= 0 && rect.height <= 0) continue;
+    return pageForClientRect(rect);
+  }
+  return 0;
+}
+
+function goToPage(index, options = {}) {
+  if (!isPaged()) return;
+  state.restoreToken += 1;
+  state.restoring = false;
+  clearTimeout(restoreTimer);
+  const count = Math.max(1, state.paging.pageCount);
+  state.paging.page = clamp(Number(index) || 0, 0, count - 1);
+  applyPageTransform();
+  updateProgressBar();
+  updateBottomBar();
+  state.lastPayload = progressPayload();
+  window.ShiyeFeatures?.updateFocus?.();
+  if (options.save !== false) saveProgressDebounced();
+  if (options.hideChrome !== false) hideReaderChrome();
+}
+
+function layoutPaged(preserve = false) {
+  if (!isPaged() || $('#readerView').hidden || !$('#chapter')) return;
+  const position = preserve ? captureReadingPosition() : null;
+  const metrics = measurePagedLayout();
+  if (!metrics) return;
+  state.paging.ready = true;
+  if (position) {
+    const page = pageForBlock(position.block, position.anchor);
+    state.paging.page = clamp(page, 0, metrics.pageCount - 1);
+  } else {
+    state.paging.page = 0;
+  }
+  applyPageTransform();
+  updateProgressBar();
+  updateBottomBar();
+  state.lastPayload = progressPayload();
+  window.ShiyeFeatures?.updateFocus?.();
+}
+
+function restorePagedPosition(position, remeasure = true) {
+  if (!isPaged()) return;
+  if (remeasure) layoutPaged(false);
+  if (!state.paging.ready) return;
+  const count = Math.max(1, state.paging.pageCount);
+  let page = 0;
+  if (position && Number.isInteger(Number(position.block)) && Number(position.block) >= 0) {
+    page = pageForBlock(Number(position.block), position.anchor || '');
+  } else if (position) {
+    page = Math.round(clamp(Number(position.ratio) || 0, 0, 1) * (count - 1));
+  }
+  state.paging.page = clamp(page, 0, count - 1);
+  applyPageTransform();
+  updateProgressBar();
+  updateBottomBar();
+  state.lastPayload = progressPayload();
+  window.ShiyeFeatures?.updateFocus?.();
+}
+
+let relayoutTimer = 0;
+function scheduleReaderRelayout(position = null) {
+  if ($('#readerView').hidden) return;
+  if (!position && isPaged() && state.lastPayload
+      && state.lastPayload.chapter === state.chapter) {
+    position = state.lastPayload;
+  }
+  if (state.restoring) {
+    clearTimeout(relayoutTimer);
+    relayoutTimer = setTimeout(() => scheduleReaderRelayout(null), 200);
+    return;
+  }
+  clearTimeout(relayoutTimer);
+  relayoutTimer = setTimeout(() => {
+    if ($('#readerView').hidden) return;
+    const target = position || captureReadingPosition();
+    applyReaderMode();
+    if (isPaged()) {
+      layoutPaged(false);
+      restorePagedPosition(target, false);
+    } else {
+      restoreProgress(target || { ratio: 0 });
+      updateProgressBar();
+    }
+  }, 120);
+}
+
+function jumpScrollArea(top) {
+  const area = $('#scrollArea');
+  state.restoring = false;
+  state.restoreToken += 1;
+  clearTimeout(restoreTimer);
+  const previous = area.style.scrollBehavior;
+  area.style.scrollBehavior = 'auto';
+  area.scrollTop = top;
+  area.style.scrollBehavior = previous;
+  updateProgressBar();
+  state.lastPayload = progressPayload();
+  saveProgressDebounced();
+}
+
+function nextPage() {
+  if (!state.book) return;
+  if (isPaged()) {
+    if (state.paging.page < state.paging.pageCount - 1) {
+      goToPage(state.paging.page + 1);
+    } else if (state.chapter < state.book.chapters.length - 1) {
+      goChapter(state.chapter + 1);
+    } else {
+      showToast('已经读到最后一页');
+    }
+    return;
+  }
+  const area = $('#scrollArea');
+  const max = area.scrollHeight - area.clientHeight;
+  if (max > 0 && area.scrollTop < max - 4) {
+    jumpScrollArea(Math.min(max, area.scrollTop + area.clientHeight * 0.86));
+  } else if (state.chapter < state.book.chapters.length - 1) {
+    goChapter(state.chapter + 1);
+  } else {
+    showToast('已经读到最后一页');
+  }
+}
+
+function prevPage() {
+  if (!state.book) return;
+  if (isPaged()) {
+    if (state.paging.page > 0) {
+      goToPage(state.paging.page - 1);
+    } else if (state.chapter > 0) {
+      const target = state.chapter - 1;
+      goChapter(target).then(() => {
+        setTimeout(() => {
+          if (isPaged() && state.chapter === target) {
+            goToPage(Math.max(0, state.paging.pageCount - 1), { save: true, hideChrome: false });
+          }
+        }, 420);
+      }).catch(() => {});
+    }
+    return;
+  }
+  const area = $('#scrollArea');
+  if (area.scrollTop > 4) {
+    jumpScrollArea(Math.max(0, area.scrollTop - area.clientHeight * 0.86));
+  } else if (state.chapter > 0) {
+    goChapter(state.chapter - 1);
+  }
+}
+
+function scrollToBlock(block, anchor = '', options = {}) {
+  if (!isPaged()) {
+    const element = articleChildren()[Number(block)];
+    if (element) element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  const apply = () => {
+    if (!isPaged() || !state.paging.ready) return false;
+    const page = pageForBlock(Number(block), anchor);
+    goToPage(page, { save: options.save !== false, hideChrome: false });
+    return true;
+  };
+  if (apply()) return;
+  let tries = 0;
+  const timer = setInterval(() => {
+    tries += 1;
+    if (apply() || tries >= 24) clearInterval(timer);
+  }, 50);
+}
+
+function revealElement(element) {
+  if (!element) return;
+  if (!isPaged()) {
+    state.restoring = false;
+    state.restoreToken += 1;
+    clearTimeout(restoreTimer);
+    element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  const children = articleChildren();
+  let target = element;
+  while (target && target.parentElement !== $('#chapter')) target = target.parentElement;
+  const index = children.indexOf(target);
+  if (index >= 0) scrollToBlock(index, '', { save: false });
+}
+
+function updateBottomBar() {
+  const label = $('#barPageLabel');
+  const slider = $('#barProgress');
+  if (!label || !slider) return;
+  if (isPaged()) {
+    const count = Math.max(1, state.paging.pageCount);
+    label.textContent = `第 ${state.paging.page + 1} / ${count} 页`;
+    slider.max = String(Math.max(1, count - 1));
+    slider.value = String(clamp(state.paging.page, 0, count - 1));
+  } else {
+    const ratio = currentRatio();
+    label.textContent = `本章 ${Math.round(ratio * 100)}%`;
+    slider.max = '1000';
+    slider.value = String(Math.round(ratio * 1000));
+  }
+  const prev = $('#barPrevChapter');
+  const next = $('#barNextChapter');
+  if (prev) prev.disabled = state.chapter <= 0;
+  if (next) next.disabled = !state.book || state.chapter >= state.book.chapters.length - 1;
+}
+
+function showReaderChrome(autoHide = true) {
+  const reader = $('#readerView');
+  if (!reader) return;
+  reader.classList.remove('chrome-hidden');
+  state.chromeHidden = false;
+  clearTimeout(state.chromeTimer);
+  if (autoHide) {
+    state.chromeTimer = setTimeout(() => hideReaderChrome(), 3600);
+  }
+}
+
+function hideReaderChrome() {
+  const reader = $('#readerView');
+  if (!reader) return;
+  clearTimeout(state.chromeTimer);
+  state.chromeHidden = true;
+  reader.classList.add('chrome-hidden');
+}
+
+function toggleReaderChrome() {
+  if (state.chromeHidden) showReaderChrome(true);
+  else hideReaderChrome();
+}
+
+function handleReaderTap(x, y) {
+  if ($('#readerView').hidden) return;
+  if (!$('#scrim').hidden || !$('#lightbox').hidden) return;
+  if (!$('#selToolbar').hidden) return;
+  const area = $('#scrollArea');
+  const rect = area.getBoundingClientRect();
+  if (x < rect.left + 10 || x > rect.right - 10) return;
+  const relative = (x - rect.left) / Math.max(1, rect.width);
+  if (relative < 0.3) {
+    prevPage();
+    hideReaderChrome();
+  } else if (relative > 0.7) {
+    nextPage();
+    hideReaderChrome();
+  } else {
+    toggleReaderChrome();
+  }
+}
+
+function setReaderMode(mode) {
+  if (!['paged', 'scroll'].includes(mode) || mode === settings.mode) return;
+  const position = captureReadingPosition();
+  settings.mode = mode;
+  pendingRelayoutPosition = position;
+  persistSettings();
+  applySettings();
+  if (mode === 'scroll') {
+    showToast('已切换到上下滚动', 1500);
+  } else {
+    showToast('已切换到左右翻页', 1500);
+  }
+}
+
 /* ------------------------------- settings ------------------------------- */
 
 function applySettings() {
+  const position = pendingRelayoutPosition
+    || ($('#readerView') && !$('#readerView').hidden ? captureReadingPosition() : null);
+  pendingRelayoutPosition = null;
   document.documentElement.dataset.theme = settings.theme;
   const root = document.documentElement.style;
   root.setProperty('--reader-size', `${settings.size}px`);
@@ -238,6 +644,9 @@ function applySettings() {
   $$('#fontSeg button').forEach((button) => {
     button.classList.toggle('active', button.dataset.font === settings.font);
   });
+  $$('#modeSeg button').forEach((button) => {
+    button.classList.toggle('active', button.dataset.mode === settings.mode);
+  });
   const sizeRange = $('#sizeRange');
   const lineRange = $('#lineRange');
   const widthRange = $('#widthRange');
@@ -250,6 +659,8 @@ function applySettings() {
   const autoSpeedRange = $('#autoSpeedRange');
   if (autoSpeedRange) autoSpeedRange.value = settings.autoSpeed;
   if ($('#autoSpeedVal')) $('#autoSpeedVal').value = settings.autoSpeed;
+  applyReaderMode();
+  scheduleReaderRelayout(position);
 }
 
 function cycleTheme() {
@@ -361,6 +772,17 @@ function renderShelf() {
   books.forEach((book) => {
     grid.append(buildBookCard(book));
   });
+
+  grid.classList.toggle('select-mode', state.shelfSelectMode);
+  const manageBtn = $('#manageBtn');
+  if (manageBtn) {
+    manageBtn.hidden = total === 0;
+    manageBtn.textContent = state.shelfSelectMode ? '完成' : '管理';
+    manageBtn.classList.toggle('active', state.shelfSelectMode);
+  }
+  const shelfView = $('#shelfView');
+  if (shelfView) shelfView.classList.toggle('managing', state.shelfSelectMode);
+  updateManageBar();
 }
 
 function buildBookCard(book) {
@@ -414,42 +836,199 @@ function buildBookCard(book) {
   meta.append(track);
 
   const row = el('div', 'book-row');
-  const left = el('span', '', `${progressPercent(book)}%${book.lastReadAt ? ' · ' + formatRelative(book.lastReadAt) : ''}`);
-  const actions = el('span', 'book-actions');
-  const categorize = el('button', 'book-cat', '分类');
-  categorize.type = 'button';
-  categorize.title = '设置分类';
-  categorize.addEventListener('click', (event) => {
-    event.stopPropagation();
-    openCategoryModal(book);
-  });
-  const del = el('button', 'book-del', '删除');
-  del.type = 'button';
-  del.title = '从书架删除';
-  actions.append(categorize, del);
-  row.append(left, actions);
+  row.append(el('span', '', `${progressPercent(book)}%${book.lastReadAt ? ' · ' + formatRelative(book.lastReadAt) : ''}`));
   meta.append(row);
 
   open.append(cover, meta);
-  open.addEventListener('click', () => openBook(book.id));
-
-  del.addEventListener('click', async (event) => {
-    event.stopPropagation();
-    if (!window.confirm(`删除《${book.title || '这本书'}》？文件会一并删除，无法恢复。`)) return;
-    try {
-      await api(`/api/book/${book.id}`, { method: 'DELETE' });
-      state.books = state.books.filter((item) => item.id !== book.id);
-      if (state.book && state.book.id === book.id) state.book = null;
-      renderShelf();
-      window.ShiyeFeatures?.onShelf?.();
-      showToast('已从书架移除');
-    } catch (error) {
-      showToast(error.message);
+  open.addEventListener('click', (event) => {
+    if (state.shelfSelectMode) {
+      event.preventDefault();
+      toggleBookSelection(book.id);
+      return;
     }
+    if (performance.now() < state.suppressClickUntil) {
+      event.preventDefault();
+      return;
+    }
+    openBook(book.id);
   });
 
-  card.append(open);
+  const check = el('span', 'book-check');
+  check.setAttribute('aria-hidden', 'true');
+  card.dataset.bookId = book.id;
+  card.classList.toggle('selected', state.selectedBooks.has(book.id));
+  card.append(open, check);
   return card;
+}
+
+function bookById(bookId) {
+  return state.books.find((book) => book.id === bookId) || null;
+}
+
+function selectedBookObjects() {
+  return state.books.filter((book) => state.selectedBooks.has(book.id));
+}
+
+function updateManageBar() {
+  const bar = $('#manageBar');
+  if (!bar) return;
+  bar.hidden = !state.shelfSelectMode;
+  const count = state.selectedBooks.size;
+  const countNode = $('#manageCount');
+  if (countNode) countNode.textContent = `已选 ${count} 本`;
+  const selectAll = $('#manageSelectAll');
+  if (selectAll) {
+    const visible = visibleBooks();
+    selectAll.textContent = visible.length && visible.every((book) => state.selectedBooks.has(book.id))
+      ? '取消全选'
+      : '全选';
+  }
+  const move = $('#manageMove');
+  const del = $('#manageDelete');
+  if (move) move.disabled = count === 0;
+  if (del) del.disabled = count === 0;
+}
+
+function enterSelectMode(initialId = '') {
+  state.shelfSelectMode = true;
+  state.selectedBooks = new Set(initialId ? [initialId] : []);
+  closeBookMenu();
+  renderShelf();
+}
+
+function exitSelectMode() {
+  state.shelfSelectMode = false;
+  state.selectedBooks = new Set();
+  renderShelf();
+}
+
+function toggleBookSelection(bookId) {
+  if (!state.shelfSelectMode) return;
+  if (state.selectedBooks.has(bookId)) {
+    state.selectedBooks.delete(bookId);
+  } else {
+    state.selectedBooks.add(bookId);
+  }
+  const card = $(`.book-card[data-book-id="${bookId}"]`);
+  if (card) card.classList.toggle('selected', state.selectedBooks.has(bookId));
+  updateManageBar();
+}
+
+function openBookMenu(book, x, y) {
+  if (!book) return;
+  closeBookMenu();
+  state.bookMenuBook = book;
+  state.bookMenuOpenedAt = performance.now();
+  $('#bookMenuTitle').textContent = book.title || '未命名';
+  const bits = [sourceLabel(book.source), `${book.chapterCount || 1} 章`];
+  if (book.category) bits.unshift(book.category);
+  $('#bookMenuMeta').textContent = bits.join(' · ');
+  const menu = $('#bookMenu');
+  const scrim = $('#bookMenuScrim');
+  menu.hidden = false;
+  menu.setAttribute('aria-hidden', 'false');
+  scrim.hidden = false;
+  if (window.innerWidth > 760) {
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    requestAnimationFrame(() => {
+      const rect = menu.getBoundingClientRect();
+      const margin = 10;
+      let left = x;
+      let top = y;
+      if (left + rect.width > window.innerWidth - margin) {
+        left = window.innerWidth - rect.width - margin;
+      }
+      if (top + rect.height > window.innerHeight - margin) {
+        top = window.innerHeight - rect.height - margin;
+      }
+      menu.style.left = `${Math.max(margin, left)}px`;
+      menu.style.top = `${Math.max(margin, top)}px`;
+      const first = menu.querySelector('button');
+      if (first) first.focus({ preventScroll: true });
+    });
+  } else {
+    menu.style.left = '';
+    menu.style.top = '';
+    requestAnimationFrame(() => {
+      const first = menu.querySelector('button');
+      if (first) first.focus({ preventScroll: true });
+    });
+  }
+}
+
+function closeBookMenu() {
+  const menu = $('#bookMenu');
+  const scrim = $('#bookMenuScrim');
+  if (menu) {
+    menu.hidden = true;
+    menu.setAttribute('aria-hidden', 'true');
+  }
+  if (scrim) scrim.hidden = true;
+  state.bookMenuBook = null;
+}
+
+function closeConfirm(result = false) {
+  const modal = $('#confirmModal');
+  if (modal) modal.hidden = true;
+  const resolve = state.confirmResolve;
+  state.confirmResolve = null;
+  if (resolve) resolve(result);
+}
+
+function showConfirm({ title = '确认删除', message = '', okText = '删除' } = {}) {
+  if (state.confirmResolve) {
+    closeConfirm(false);
+  }
+  return new Promise((resolve) => {
+    state.confirmResolve = resolve;
+    $('#confirmTitle').textContent = title;
+    $('#confirmMessage').textContent = message;
+    $('#confirmOk').textContent = okText;
+    $('#confirmModal').hidden = false;
+    setTimeout(() => $('#confirmCancel').focus(), 60);
+  });
+}
+
+async function confirmDeleteBooks(books) {
+  const list = (books || []).filter(Boolean);
+  if (!list.length) return;
+  const one = list.length === 1;
+  const title = one ? `删除《${list[0].title || '这本书'}》？` : `删除这 ${list.length} 本书？`;
+  const message = one
+    ? '书、图片、摘录和进度会一起删除，无法恢复。'
+    : `已选 ${list.length} 本书，书、图片、摘录和进度会一起删除，无法恢复。`;
+  closeBookMenu();
+  const ok = await showConfirm({ title, message, okText: '删除' });
+  if (!ok) return;
+  await deleteBooks(list);
+}
+
+async function deleteBooks(books) {
+  const list = (books || []).filter(Boolean);
+  if (!list.length) return;
+  const ids = new Set(list.map((book) => book.id));
+  try {
+    for (const book of list) {
+      await api(`/api/book/${book.id}`, { method: 'DELETE' });
+    }
+    state.books = state.books.filter((book) => !ids.has(book.id));
+    state.selectedBooks.forEach((id) => {
+      if (ids.has(id)) state.selectedBooks.delete(id);
+    });
+    if (state.book && ids.has(state.book.id)) state.book = null;
+    if (state.bookMenuBook && ids.has(state.bookMenuBook.id)) closeBookMenu();
+    if (state.books.length === 0) {
+      state.shelfSelectMode = false;
+      state.selectedBooks = new Set();
+    }
+    renderShelf();
+    window.ShiyeFeatures?.onShelf?.();
+    showToast(list.length > 1 ? `已删除 ${list.length} 本书` : '已从书架移除');
+  } catch (error) {
+    showToast(error.message);
+    await refreshLibrary();
+  }
 }
 
 async function refreshLibrary() {
@@ -463,6 +1042,7 @@ async function refreshLibrary() {
 }
 
 function showShelf() {
+  closeBookMenu();
   if (state.book && !$('#readerView').hidden) saveProgressNow();
   state.chapterToken += 1;
   state.returnPoint = null;
@@ -482,12 +1062,17 @@ function showShelf() {
 function showReader() {
   $('#shelfView').hidden = true;
   $('#readerView').hidden = false;
+  showReaderChrome(true);
 }
 
 /* ------------------------------- routing -------------------------------- */
 
 function openBook(bookId) {
   if (!bookId) return;
+  if (state.shelfSelectMode) {
+    state.shelfSelectMode = false;
+    state.selectedBooks.clear();
+  }
   if (state.book && state.book.id !== bookId) saveProgressNow();
   const target = `#/book/${bookId}`;
   if (location.hash === target) {
@@ -522,6 +1107,9 @@ async function renderBook(bookId, chapterParam) {
     state.book = meta;
     state.chapter = -1;
     state.renderedFor = '';
+    state.lastPayload = null;
+    state.restoring = false;
+    state.restoreToken += 1;
     state.tocBuiltFor = '';
     state.search = { q: '', hits: [], total: 0, pos: -1 };
     state.searchRanges = [];
@@ -548,9 +1136,7 @@ async function renderBook(bookId, chapterParam) {
   const target = chapterParam === null
     ? clamp(saved.chapter || 0, 0, chapterCount - 1)
     : clamp(chapterParam, 0, chapterCount - 1);
-  const restorePoint = chapterParam === null && target === (saved.chapter || 0)
-    ? saved
-    : null;
+  const restorePoint = target === (saved.chapter || 0) ? saved : null;
 
   if (state.renderedFor !== `${bookId}:${target}`) {
     await loadChapter(target, { progress: restorePoint, save: false });
@@ -561,6 +1147,10 @@ async function renderBook(bookId, chapterParam) {
 
   showReader();
   setReaderChrome();
+  if (state.renderedFor === `${bookId}:${target}`) {
+    applyReaderMode();
+    if (isPaged()) scheduleReaderRelayout();
+  }
   const canonical = `#/book/${bookId}/${state.chapter}`;
   if (location.hash !== canonical) {
     history.replaceState(null, '', canonical);
@@ -593,6 +1183,9 @@ async function loadChapter(index, options = {}) {
 
   state.chapter = index;
   state.renderedFor = `${book.id}:${index}`;
+  state.paging.page = 0;
+  state.paging.pageCount = 1;
+  state.paging.ready = false;
   $('#chapter').innerHTML = data.html || '<p>这一章没有正文。</p>';
   $('#chapter').classList.remove('is-loading');
   loading.hidden = true;
@@ -606,8 +1199,14 @@ async function loadChapter(index, options = {}) {
   // Attach small accessibility touches to images.
   $$('#chapter img').forEach((img) => {
     if (!img.alt) img.alt = '';
+    if (isPaged()) {
+      img.loading = 'eager';
+      img.addEventListener('load', () => scheduleReaderRelayout());
+    }
   });
 
+  applyReaderMode();
+  if (isPaged()) layoutPaged(false);
   setReaderChrome();
   buildToc();
 
@@ -622,6 +1221,7 @@ async function loadChapter(index, options = {}) {
     restoreScroll(options.ratio);
   } else {
     area.scrollTop = 0;
+    if (isPaged()) goToPage(0, { save: false, hideChrome: false });
   }
   if (state.auto.active) {
     // A freshly rendered chapter is briefly shorter than its final layout
@@ -630,6 +1230,7 @@ async function loadChapter(index, options = {}) {
     state.auto.last = performance.now();
   }
   updateProgressBar();
+  showReaderChrome(true);
   document.dispatchEvent(
     new CustomEvent('shiye:chapter', { detail: { book: state.book, chapter: index } })
   );
@@ -638,11 +1239,36 @@ async function loadChapter(index, options = {}) {
 }
 
 function restoreProgress(progress) {
-  const area = $('#scrollArea');
   const target = progress && typeof progress === 'object' ? progress : { ratio: 0 };
+  const token = ++state.restoreToken;
+  state.restoring = true;
+  const finish = () => {
+    if (token !== state.restoreToken) return;
+    state.restoring = false;
+    saveProgressDebounced();
+  };
+  if (isPaged()) {
+    const apply = () => {
+      if (token !== state.restoreToken || !isPaged() || $('#readerView').hidden) return;
+      layoutPaged(false);
+      restorePagedPosition(target, false);
+    };
+    clearTimeout(restoreTimer);
+    requestAnimationFrame(() => {
+      apply();
+      requestAnimationFrame(apply);
+    });
+    restoreTimer = setTimeout(() => {
+      apply();
+      finish();
+    }, 420);
+    return;
+  }
+  const area = $('#scrollArea');
   const block = Number(target.block);
   const anchor = target.anchor || '';
   const apply = () => {
+    if (token !== state.restoreToken) return;
     const children = articleChildren();
     if (Number.isInteger(block) && block >= 0 && block < children.length) {
       const element = children[block];
@@ -662,7 +1288,10 @@ function restoreProgress(progress) {
     apply();
     requestAnimationFrame(apply);
   });
-  restoreTimer = setTimeout(apply, 350);
+  restoreTimer = setTimeout(() => {
+    apply();
+    finish();
+  }, 420);
 }
 
 function restoreScroll(ratio) {
@@ -675,7 +1304,8 @@ async function goChapter(index, options = {}) {
   if (index < 0 || index >= count) return;
   closeDrawers();
   if (index === state.chapter) {
-    $('#scrollArea').scrollTo({ top: 0, behavior: 'smooth' });
+    if (isPaged()) goToPage(0, { save: false });
+    else $('#scrollArea').scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
   if (options.remember !== false) rememberReturnPoint();
@@ -824,7 +1454,7 @@ function buildToc() {
       sub.addEventListener('click', () => {
         closeDrawers();
         const target = document.getElementById(heading.id);
-        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (target) revealElement(target);
       });
       anchor.after(sub);
       anchor = sub;
@@ -859,9 +1489,14 @@ function updateProgressBar() {
   const ratio = currentRatio();
   const overall = ((Math.max(0, state.chapter) + ratio) / count) * 100;
   $('#progressFill').style.width = `${clamp(overall, 0, 100).toFixed(2)}%`;
+  updateBottomBar();
 }
 
 function currentRatio() {
+  if (isPaged() && state.paging.ready) {
+    const count = Math.max(1, state.paging.pageCount);
+    return count <= 1 ? 0 : clamp(state.paging.page / (count - 1), 0, 1);
+  }
   const area = $('#scrollArea');
   const max = area.scrollHeight - area.clientHeight;
   if (max <= 0) return 0;
@@ -879,6 +1514,7 @@ function progressPayload() {
 }
 
 function saveProgressDebounced() {
+  if (state.restoring) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveProgressNow();
@@ -887,8 +1523,10 @@ function saveProgressDebounced() {
 
 function saveProgressNow(useBeacon = false) {
   clearTimeout(saveTimer);
+  if (state.restoring) return Promise.resolve();
   if (!state.book || state.chapter < 0) return Promise.resolve();
-  const payload = progressPayload();
+  const payload = useBeacon && state.lastPayload ? state.lastPayload : progressPayload();
+  state.lastPayload = payload;
   state.book.progress = payload;
   const summary = state.books.find((item) => item.id === state.book.id);
   if (summary) summary.progress = payload;
@@ -1078,7 +1716,26 @@ function applySearchHighlight() {
 
 function scrollToRange(range) {
   if (!range) return;
+  if (isPaged()) {
+    const apply = () => {
+      if (!isPaged() || !state.paging.ready) return false;
+      const rect = (range.getClientRects && range.getClientRects()[0]) || range.getBoundingClientRect();
+      if (!rect) return false;
+      goToPage(pageForClientRect(rect), { save: false, hideChrome: false });
+      return true;
+    };
+    if (apply()) return;
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries += 1;
+      if (apply() || tries >= 24) clearInterval(timer);
+    }, 50);
+    return;
+  }
   const area = $('#scrollArea');
+  state.restoring = false;
+  state.restoreToken += 1;
+  clearTimeout(restoreTimer);
   const rect = range.getBoundingClientRect();
   const areaRect = area.getBoundingClientRect();
   area.scrollTop += rect.top - areaRect.top - area.clientHeight * 0.3;
@@ -1199,6 +1856,17 @@ function collectTtsBlocks() {
 }
 
 function firstVisibleBlockIndex(blocks) {
+  if (isPaged() && state.paging.ready) {
+    const page = state.paging.page;
+    for (let i = 0; i < blocks.length; i += 1) {
+      const rects = blocks[i].getClientRects();
+      for (const rect of rects) {
+        if (rect.width <= 0 && rect.height <= 0) continue;
+        if (pageForClientRect(rect) === page) return i;
+      }
+    }
+    return 0;
+  }
   const area = $('#scrollArea');
   const areaRect = area.getBoundingClientRect();
   const threshold = areaRect.top + 90;
@@ -1311,7 +1979,7 @@ function speakCurrentBlock() {
   }
   clearActiveBlocks();
   block.classList.add('tts-active');
-  block.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  revealElement(block);
 
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = 'zh-CN';
@@ -1457,6 +2125,11 @@ function setAutoButton(active) {
 
 function startAutoScroll() {
   if (!state.book || $('#readerView').hidden) return;
+  if (isPaged()) {
+    setReaderMode('scroll');
+    setTimeout(() => startAutoScroll(), 220);
+    return;
+  }
   clearTimeout(restoreTimer);
   const area = $('#scrollArea');
   const max = area.scrollHeight - area.clientHeight;
@@ -1675,24 +2348,45 @@ async function importUrl(url) {
   }
 }
 
+const SELF_CONTAINED_RE = /\.(epub|zip|tar|tgz|tbz2|txz|gz|rar|7z)$/i;
+const SINGLE_DOC_RE = /\.(txt|text|md|markdown|docx|fb2|rtf|mht|mhtml|pdf)$/i;
+const IGNORED_PATH_RE = /(^|\/)(\.git|\.svn|node_modules|__MACOSX|\.idea|\.vscode)(\/|$)/i;
+
 function singleImportFile(path) {
-  return /\.(epub|txt|md|markdown|zip)$/i.test(path || '');
+  if (!path) return false;
+  if (SELF_CONTAINED_RE.test(path)) return true;
+  if (path.includes('/')) return false;
+  return SINGLE_DOC_RE.test(path);
 }
 
-function uploadFiles(items) {
-  if (state.importing || !items.length) return;
+function uploadFiles(rawItems) {
+  if (state.importing || !rawItems.length) return;
+  const items = rawItems.filter((item) => !IGNORED_PATH_RE.test(item.path || item.file.name));
+  if (!items.length) return;
   if (items.length > 5000) {
     showToast('文件太多了，请分批导入');
     return;
   }
   const singles = [];
   const batch = [];
+  const folders = new Map();
   items.forEach((item) => {
     const path = item.path || item.file.name;
-    if (singleImportFile(path)) singles.push([item]);
-    else batch.push(item);
+    if (singleImportFile(path)) {
+      singles.push([item]);
+      return;
+    }
+    const slash = path.indexOf('/');
+    if (slash > 0) {
+      const top = path.slice(0, slash);
+      if (!folders.has(top)) folders.set(top, []);
+      folders.get(top).push(item);
+    } else {
+      batch.push(item);
+    }
   });
   const groups = singles.slice();
+  folders.forEach((files) => groups.push(files));
   if (batch.length) groups.push(batch);
   if (!groups.length) return;
   state.uploadCanceled = false;
@@ -1912,8 +2606,20 @@ function categoryStats() {
 }
 
 function openCategoryModal(book) {
-  state.categoryBook = book;
-  $('#categoryBookTitle').textContent = `《${book.title || '未命名'}》`;
+  openCategoryModalForBooks([book]);
+}
+
+function openCategoryModalForBooks(books) {
+  const list = (books || []).filter(Boolean);
+  if (!list.length) return;
+  state.categoryBooks = list;
+  state.categoryBook = list[0];
+  const title = $('#categoryBookTitle');
+  if (title) {
+    title.textContent = list.length === 1
+      ? `《${list[0].title || '未命名'}》`
+      : `已选 ${list.length} 本书`;
+  }
   $('#categoryNewInput').value = '';
   renderCategoryOptions();
   $('#categoryModal').hidden = false;
@@ -1923,46 +2629,60 @@ function openCategoryModal(book) {
 function renderCategoryOptions() {
   const box = $('#categoryOptions');
   clearNode(box);
-  const book = state.categoryBook;
-  if (!book) return;
+  const books = state.categoryBooks || [];
+  if (!books.length) return;
   const { counts, uncategorized, names } = categoryStats();
-  const current = (book.category || '').trim();
+  const current = (books[0].category || '').trim();
+  const common = books.every((book) => (book.category || '').trim() === current);
 
   const none = el('button', 'category-chip', `未分类 (${uncategorized})`);
   none.type = 'button';
-  none.classList.toggle('active', !current);
+  none.classList.toggle('active', common && !current);
   none.addEventListener('click', () => assignCategory(''));
   box.append(none);
 
   names.forEach((name) => {
     const chip = el('button', 'category-chip', `${name} (${counts.get(name)})`);
     chip.type = 'button';
-    chip.classList.toggle('active', name === current);
+    chip.classList.toggle('active', common && name === current);
     chip.addEventListener('click', () => assignCategory(name));
     box.append(chip);
   });
 }
 
 async function assignCategory(rawCategory) {
-  const book = state.categoryBook;
-  if (!book) return;
+  const books = (state.categoryBooks || []).filter(Boolean);
+  if (!books.length) return;
   const category = (rawCategory || '').trim().slice(0, 24);
   if (category === 'all' || category === '__uncat__') {
     showToast('这个分类名被系统占用了');
     return;
   }
   try {
-    const data = await api(`/api/book/${book.id}/category`, {
-      method: 'PUT',
-      body: JSON.stringify({ category }),
-    });
-    book.category = data.category || '';
-    const summary = state.books.find((item) => item.id === book.id);
-    if (summary) summary.category = book.category;
+    for (const book of books) {
+      const data = await api(`/api/book/${book.id}/category`, {
+        method: 'PUT',
+        body: JSON.stringify({ category }),
+      });
+      book.category = data.category || '';
+      const summary = state.books.find((item) => item.id === book.id);
+      if (summary) summary.category = book.category;
+    }
     $('#categoryModal').hidden = true;
     state.categoryBook = null;
+    state.categoryBooks = [];
+    if (state.shelfSelectMode) {
+      state.shelfSelectMode = false;
+      state.selectedBooks = new Set();
+    }
     renderShelf();
-    showToast(category ? `已归入「${category}」` : '已移到未分类');
+    showToast(
+      books.length > 1
+        ? `已把 ${books.length} 本书移到${category ? `「${category}」` : '未分类'}`
+        : category
+          ? `已归入「${category}」`
+          : '已移到未分类'
+    );
   } catch (error) {
     showToast(error.message);
   }
@@ -1987,6 +2707,52 @@ function bindEvents() {
   $('#continueBtn').addEventListener('click', () => {
     const latest = state.books.find((book) => book.lastReadAt) || state.books[0];
     if (latest) openBook(latest.id);
+  });
+  $('#manageBtn').addEventListener('click', () => {
+    if (state.shelfSelectMode) exitSelectMode();
+    else enterSelectMode();
+  });
+  $('#manageCancel').addEventListener('click', exitSelectMode);
+  $('#manageSelectAll').addEventListener('click', () => {
+    const visible = visibleBooks();
+    if (visible.length && visible.every((book) => state.selectedBooks.has(book.id))) {
+      state.selectedBooks = new Set();
+    } else {
+      state.selectedBooks = new Set(visible.map((book) => book.id));
+    }
+    renderShelf();
+  });
+  $('#manageMove').addEventListener('click', () => {
+    const books = selectedBookObjects();
+    if (!books.length) return;
+    openCategoryModalForBooks(books);
+  });
+  $('#manageDelete').addEventListener('click', () => {
+    const books = selectedBookObjects();
+    if (!books.length) return;
+    confirmDeleteBooks(books);
+  });
+  $('#bookMenuScrim').addEventListener('click', closeBookMenu);
+  $('#bookMenu').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-book-action]');
+    const book = state.bookMenuBook;
+    if (!button || !book) return;
+    const action = button.dataset.bookAction;
+    closeBookMenu();
+    if (action === 'read') {
+      openBook(book.id);
+    } else if (action === 'category') {
+      openCategoryModal(book);
+    } else if (action === 'select') {
+      enterSelectMode(book.id);
+    } else if (action === 'delete') {
+      confirmDeleteBooks([book]);
+    }
+  });
+  $('#confirmCancel').addEventListener('click', () => closeConfirm(false));
+  $('#confirmOk').addEventListener('click', () => closeConfirm(true));
+  $('#confirmModal').addEventListener('click', (event) => {
+    if (event.target === $('#confirmModal')) closeConfirm(false);
   });
 
   $('#shelfSearch').addEventListener('input', (event) => {
@@ -2022,6 +2788,99 @@ function bindEvents() {
     }
     renderShelf();
     $('#shelfSearch').focus();
+  });
+
+  // 书架：右键 / 长按菜单
+  const grid = $('#bookGrid');
+  grid.addEventListener('contextmenu', (event) => {
+    const card = event.target.closest('.book-card');
+    if (!card) return;
+    event.preventDefault();
+    const book = bookById(card.dataset.bookId);
+    if (!book) return;
+    if (!$('#bookMenu').hidden && state.bookMenuBook && state.bookMenuBook.id === book.id) return;
+    openBookMenu(book, event.clientX, event.clientY);
+  });
+  grid.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (state.shelfSelectMode) return;
+    const card = event.target.closest('.book-card');
+    if (!card) return;
+    const book = bookById(card.dataset.bookId);
+    if (!book) return;
+    clearTimeout(bookPressTimer);
+    bookPressStart = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    bookPressTimer = setTimeout(() => {
+      if (!bookPressStart) return;
+      state.suppressClickUntil = performance.now() + 900;
+      openBookMenu(book, bookPressStart.x, bookPressStart.y);
+      bookPressTimer = null;
+    }, 480);
+  });
+  grid.addEventListener('pointermove', (event) => {
+    if (!bookPressStart) return;
+    if (Math.hypot(event.clientX - bookPressStart.x, event.clientY - bookPressStart.y) > 8) {
+      clearTimeout(bookPressTimer);
+      bookPressTimer = null;
+      bookPressStart = null;
+    }
+  });
+  const cancelBookPress = () => {
+    clearTimeout(bookPressTimer);
+    bookPressTimer = null;
+    bookPressStart = null;
+  };
+  grid.addEventListener('pointerup', cancelBookPress);
+  grid.addEventListener('pointercancel', cancelBookPress);
+
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if ($('#bookMenu').hidden) return;
+      if (event.target.closest('#bookMenu')) return;
+      if (performance.now() - state.bookMenuOpenedAt < 120) return;
+      closeBookMenu();
+    },
+    true
+  );
+  window.addEventListener('resize', closeBookMenu);
+  window.addEventListener('scroll', () => {
+    if (performance.now() - state.bookMenuOpenedAt > 250) closeBookMenu();
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (!$('#confirmModal').hidden) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeConfirm(false);
+      }
+      return;
+    }
+    if (!$('#bookMenu').hidden) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeBookMenu();
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const items = $$('#bookMenu button');
+        const current = document.activeElement;
+        const index = items.indexOf(current);
+        const next = event.key === 'ArrowDown'
+          ? (index + 1 + items.length) % items.length
+          : (index - 1 + items.length) % items.length;
+        event.preventDefault();
+        items[next].focus();
+        return;
+      }
+      if (event.key === 'Tab') return;
+    }
+    if (state.shelfSelectMode && $('#readerView').hidden && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      exitSelectMode();
+    }
   });
   $('#categoryCreate').addEventListener('click', createCategory);
   $('#categoryNewInput').addEventListener('keydown', (event) => {
@@ -2171,6 +3030,29 @@ function bindEvents() {
   $('#tocBtn').addEventListener('click', () => openDrawer('tocDrawer'));
   $('#searchBtn').addEventListener('click', openSearch);
   $('#settingsBtn').addEventListener('click', () => openDrawer('settingsDrawer'));
+  $('#barTocBtn').addEventListener('click', () => openDrawer('tocDrawer'));
+  $('#barSettingsBtn').addEventListener('click', () => openDrawer('settingsDrawer'));
+  $('#barPrevChapter').addEventListener('click', () => goChapter(state.chapter - 1));
+  $('#barNextChapter').addEventListener('click', () => goChapter(state.chapter + 1));
+  $('#barProgress').addEventListener('input', (event) => {
+    if (!state.book) return;
+    const value = Number(event.target.value) || 0;
+    if (isPaged()) {
+      goToPage(value, { save: true, hideChrome: false });
+    } else {
+      const area = $('#scrollArea');
+      const max = area.scrollHeight - area.clientHeight;
+      if (max > 0) area.scrollTop = (value / 1000) * max;
+      updateProgressBar();
+    }
+  });
+  $('#readerBottom').addEventListener('pointerdown', () => {
+    showReaderChrome(true);
+  });
+  $('#modeSeg').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-mode]');
+    if (button) setReaderMode(button.dataset.mode);
+  });
   $('#ttsBtn').addEventListener('click', () => {
     if (state.tts.active) {
       stopTts();
@@ -2281,7 +3163,7 @@ function bindEvents() {
           goChapter(index, { remember: false }).then(() => {
             if (anchor) {
               const target = document.getElementById(anchor);
-              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              if (target) revealElement(target);
             }
             showReturnChip();
           });
@@ -2292,7 +3174,7 @@ function bindEvents() {
         const target = document.getElementById(href.slice(1));
         if (target) {
           event.preventDefault();
-          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          revealElement(target);
         }
         return;
       }
@@ -2332,6 +3214,59 @@ function bindEvents() {
     if (state.auto.active) stopAutoScroll();
   }, { passive: true });
 
+  // Tap zones / swipe paging. Ignore interactions with links, images,
+  // controls, text selection and nested scrollers.
+  let tapStart = null;
+  const interactiveSelector = 'a, img, button, input, textarea, select, label, pre, table, .chapter-nav, #ttsBar, #selToolbar, .scene-fab, .return-chip, .reader-bottom';
+  area.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    tapStart = {
+      x: event.clientX,
+      y: event.clientY,
+      time: performance.now(),
+      target: event.target,
+      scrollLeft: area.scrollLeft,
+      scrollTop: area.scrollTop,
+    };
+  });
+  area.addEventListener('pointerup', (event) => {
+    if (!tapStart) return;
+    const start = tapStart;
+    tapStart = null;
+    if (Math.abs(area.scrollLeft - start.scrollLeft) > 2) return;
+    if (Math.abs(area.scrollTop - start.scrollTop) > 2) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) return;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      if (dx < 0) nextPage();
+      else prevPage();
+      hideReaderChrome();
+      return;
+    }
+    if (Math.hypot(dx, dy) > 10) return;
+    if (performance.now() - start.time > 700) return;
+    if (start.target && start.target.closest && start.target.closest(interactiveSelector)) return;
+    handleReaderTap(event.clientX, event.clientY);
+  });
+  area.addEventListener('pointercancel', () => {
+    tapStart = null;
+  });
+
+  let wheelLock = 0;
+  area.addEventListener('wheel', (event) => {
+    if (!isPaged()) return;
+    if (event.target.closest && event.target.closest('pre, table')) return;
+    if (Math.abs(event.deltaY) < 12) return;
+    event.preventDefault();
+    const now = performance.now();
+    if (now - wheelLock < 360) return;
+    wheelLock = now;
+    if (event.deltaY > 0) nextPage();
+    else prevPage();
+  }, { passive: false });
+
   // Keyboard
   document.addEventListener('keydown', (event) => {
     if ($('#readerView').hidden) {
@@ -2359,6 +3294,8 @@ function bindEvents() {
         closeDrawers();
       } else if (!$('#selToolbar').hidden) {
         hideSelectionToolbar();
+      } else if (!state.chromeHidden) {
+        hideReaderChrome();
       } else {
         saveProgressNow();
         location.hash = '';
@@ -2370,33 +3307,43 @@ function bindEvents() {
       if (window.getSelection() && !window.getSelection().isCollapsed) return;
       event.preventDefault();
       stopAutoScroll();
-      goChapter(state.chapter - 1);
+      prevPage();
     } else if (event.key === 'ArrowRight') {
       if (window.getSelection() && !window.getSelection().isCollapsed) return;
       event.preventDefault();
       stopAutoScroll();
-      goChapter(state.chapter + 1);
+      nextPage();
     } else if (event.key === ' ') {
       event.preventDefault();
       stopAutoScroll();
-      const delta = (event.shiftKey ? -1 : 1) * area.clientHeight * 0.86;
-      area.scrollBy({ top: delta, behavior: 'smooth' });
+      if (event.shiftKey) prevPage();
+      else nextPage();
     } else if (event.key === 'j' || event.key === 'J') {
       stopAutoScroll();
-      area.scrollBy({ top: area.clientHeight * 0.86, behavior: 'smooth' });
+      nextPage();
     } else if (event.key === 'k' || event.key === 'K') {
       stopAutoScroll();
-      area.scrollBy({ top: -area.clientHeight * 0.86, behavior: 'smooth' });
+      prevPage();
+    } else if (event.key === '[') {
+      event.preventDefault();
+      stopAutoScroll();
+      goChapter(state.chapter - 1);
+    } else if (event.key === ']') {
+      event.preventDefault();
+      stopAutoScroll();
+      goChapter(state.chapter + 1);
     } else if (event.key === 'a' || event.key === 'A') {
       toggleAutoScroll();
     } else if (event.key === 'Home') {
       event.preventDefault();
       stopAutoScroll();
-      area.scrollTo({ top: 0, behavior: 'smooth' });
+      if (isPaged()) goToPage(0, { save: true });
+      else area.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (event.key === 'End') {
       event.preventDefault();
       stopAutoScroll();
-      area.scrollTo({ top: area.scrollHeight, behavior: 'smooth' });
+      if (isPaged()) goToPage(state.paging.pageCount - 1, { save: true });
+      else area.scrollTo({ top: area.scrollHeight, behavior: 'smooth' });
     } else if (event.key === 't' || event.key === 'T') {
       cycleTheme();
     } else if (event.key === '/') {
@@ -2410,7 +3357,21 @@ function bindEvents() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') saveProgressNow(true);
   });
-  window.addEventListener('resize', hideSelectionToolbar);
+  window.addEventListener('resize', () => {
+    hideSelectionToolbar();
+    if (!$('#readerView').hidden) scheduleReaderRelayout();
+  });
+  if (window.ResizeObserver) {
+    const resizeObserver = new ResizeObserver(() => {
+      if (!$('#readerView').hidden) scheduleReaderRelayout();
+    });
+    resizeObserver.observe(area);
+  }
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => {
+      if (!$('#readerView').hidden) scheduleReaderRelayout();
+    }).catch(() => {});
+  }
   window.addEventListener('hashchange', route);
 }
 
@@ -2443,6 +3404,10 @@ window.Shiye = {
   restoreProgress,
   visibleBlockIndex,
   blockAnchor,
+  scrollToBlock,
+  revealElement,
+  goToPage,
+  setReaderMode,
   currentRatio,
   saveProgressNow,
   saveProgressDebounced,
