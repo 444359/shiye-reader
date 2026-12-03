@@ -24,6 +24,7 @@ PY_URL = f"https://www.python.org/ftp/python/{PY_VERSION}/{PY_ZIP}"
 APP_FILES = [
     "server.py",
     "store.py",
+    "sync.py",
     "stats.py",
     "logutil.py",
     "net.py",

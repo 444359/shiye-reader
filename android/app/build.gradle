@@ -1,0 +1,91 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+def readerRoot = file("${rootDir}/..")
+def generatedPython = layout.buildDirectory.dir("generated/python")
+def generatedAssets = layout.buildDirectory.dir("generated/assets")
+def pyExe = System.getenv("SHIYE_PYTHON") ?: "python"
+
+android {
+    namespace 'com.shiye.reader'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.shiye.reader"
+        minSdk 24
+        targetSdk 35
+        versionCode 2
+        versionName "2.3.0"
+
+        ndk {
+            abiFilters "arm64-v8a", "x86_64"
+        }
+    }
+
+    buildTypes {
+        release {
+            // The debug key is enough for a directly installable APK; the
+            // release variant still ships without android:debuggable.
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            python.srcDirs = [generatedPython.get().asFile.absolutePath]
+            assets.srcDirs = ["src/main/assets", generatedAssets.get().asFile.absolutePath]
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += ["META-INF/*.version", "META-INF/LICENSE*", "META-INF/NOTICE*"]
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.12"
+        buildPython pyExe
+    }
+}
+
+tasks.register("stagePython", Sync) {
+    from(readerRoot) {
+        include "*.py"
+    }
+    from("src/main/python-extra") {
+        include "*.py"
+    }
+    into(generatedPython)
+}
+
+tasks.register("stageStatic", Sync) {
+    from("${readerRoot}/static") {
+        into "static"
+    }
+    into(generatedAssets)
+}
+
+tasks.named("preBuild").configure {
+    dependsOn "stagePython", "stageStatic"
+}
+
+tasks.configureEach { task ->
+    if (task.name.contains("Python") && task.name != "stagePython") {
+        task.dependsOn "stagePython"
+    }
+    if (task.name.startsWith("merge") && task.name.endsWith("Assets")) {
+        task.dependsOn "stageStatic"
+    }
+}

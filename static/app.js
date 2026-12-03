@@ -2143,6 +2143,11 @@ function speakCurrentBlock() {
     if (token !== tts.token) return;
     block.classList.remove('tts-active');
     if (event.error === 'interrupted' || event.error === 'canceled') return;
+    if (event.error === 'synthesis-unavailable') {
+      showToast('系统语音引擎不可用，请先安装中文语音包');
+      finishTts();
+      return;
+    }
     tts.index += 1;
     speakCurrentBlock();
   };
@@ -2173,7 +2178,9 @@ function speakSelectionText(text) {
   };
   utterance.onerror = (event) => {
     if (token !== tts.token) return;
-    if (event.error !== 'interrupted' && event.error !== 'canceled') {
+    if (event.error === 'synthesis-unavailable') {
+      showToast('系统语音引擎不可用，请先安装中文语音包');
+    } else if (event.error !== 'interrupted' && event.error !== 'canceled') {
       showToast('朗读失败，可能是系统缺少中文语音');
     }
     finishTts();

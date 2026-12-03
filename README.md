@@ -16,24 +16,28 @@
 - **目录与全文搜索**：EPUB 用书内目录，网页用标题层级生成目录；搜索全书并高亮定位
 - **朗读 / 划词**：系统语音朗读，读完本章自动接下一章；选中文字可朗读、高亮、复制或搜索
 - **手机阅读**：同一 Wi-Fi 下用带授权令牌的链接打开，手机和电脑共用同一个书架
-- **纯本地**：所有书籍、图片、笔记和统计只存在 `data/` 里，不上传任何服务器
+- **安卓 App**：一个 APK 同时包含本机离线阅读和电脑书架客户端；书、字体、进度都存在手机里
+- **连接同步**：安卓连接电脑时，先把电脑上的书和阅读进度拉到手机，再把手机上更新的进度回传电脑；同一本书在两边分别导入也会自动合并
+- **纯本地**：所有书籍、图片、笔记和统计只存在 `data/` 里，不上传任何服务器（电脑同步只走同一 Wi-Fi）
 
 ## 下载
 
-不想装 Python：到 [Releases](../../releases/latest) 下载 `shiye-portable-v2.2.0.zip`，解压后双击 `拾页.exe` 即可。内置 Python 运行时，不写注册表、不需要管理员权限。
+不想装 Python：到 [Releases](../../releases/latest) 下载 `shiye-portable-v2.3.0.zip`，解压后双击 `拾页.exe` 即可。内置 Python 运行时，不写注册表、不需要管理员权限。
+
+安卓手机：下载 `shiye-android-v2.3.0.apk` 直接安装。一个 APK 同时包含本机离线阅读和电脑书架客户端；连接电脑时会自动同步书架与进度。
 
 ## 启动
 
 ### 方式一：免安装便携版（推荐给不装 Python 的人）
 
-1. 下载 `shiye-portable-v2.2.0.zip`，解压出「拾页-便携版」文件夹
+1. 下载 `shiye-portable-v2.3.0.zip`，解压出「拾页-便携版」文件夹
 2. 把解压出的文件夹放到桌面或任意目录
 3. 双击 **`拾页.exe`**
 
 内置 Python 运行时，**不需要安装 Python、不需要管理员权限、不写注册表**。书架、笔记、图片都在程序旁边的 `data\` 里；整个文件夹复制走就是完整备份。
 
 - 手机阅读：先退出电脑上的阅读器，再双击 **`拾页-手机阅读.exe`**，在「Aa 设置 → 手机阅读」里复制带令牌的链接
-- 文件约 10.8 MB，校验值在 Release 的 `shiye-portable-v2.2.0.sha256.txt`
+- 文件约 10.8 MB，校验值在 Release 的 `shiye-portable-v2.3.0.sha256.txt`
 - 未签名 exe 首次运行可能触发 Windows SmartScreen：点「更多信息 → 仍要运行」
 - 不要只把 `拾页.exe` 单独复制出去，它需要旁边的 `app\` 和 `python\` 文件夹
 
@@ -63,6 +67,31 @@ python server.py --open --lan    :: 手机阅读
 ```
 
 首次启动会在 `reader_cn\data\` 下创建书架数据。
+
+## 安卓 App
+
+`shiye-android-v2.3.0.apk` 支持 Android 7.0 及以上（arm64 手机；模拟器可用 x86_64）。安装后是同一个 App 里的两种模式：
+
+- **本机书架**：书、图片、字体、摘录、阅读进度都保存在手机的 App 私有目录，不需要电脑。支持 EPUB、TXT / Markdown、DOCX、FB2、RTF、MHT、HTML、ZIP / TAR 和单文件导入；字体可在「Aa 设置 → 自定义字体」上传。
+- **连接电脑**：电脑先启动「手机阅读」模式，在「书架 → 氛围 → 手机阅读」复制链接，填到手机 App 里，点「连接并同步」。手机和电脑需要在同一个 Wi-Fi。
+  - 连接时先拉取电脑上手机还没有的书，并采用两边较新的阅读进度；
+  - 再把手机上更新的进度回传电脑，避免离线读过的内容被旧进度覆盖；
+  - 同一本书如果在两边分别导入过（文件相同但编号不同），会合并成一本，保留较新进度和两边摘录。
+- **切换模式**：阅读时按手机返回键回到 App 的模式选择页；再按一次返回退出。
+- **朗读**：使用手机系统的中文语音引擎。若点朗读提示「系统语音引擎不可用」，在系统设置里安装中文 TTS 语音包即可。
+- **数据位置**：`/data/data/com.shiye.reader/files/data/`（卸载 App 会一起删除；重要数据请保留电脑上的副本）。
+
+电脑端需要 v2.3.0 或更新版本才能提供同步接口；旧版电脑端只能打开手机浏览器阅读，不能同步。
+
+构建安卓包（开发者）：需要 JDK 17、Android SDK 35、Gradle 8.11.1 和 Python 3.12。默认用 PATH 里的 `python`；如果命令行找不到，先设置 `SHIYE_PYTHON` 指向 Python 3.12：
+
+```bat
+cd android
+set SHIYE_PYTHON=C:\Path\To\Python312\python.exe
+gradle assembleRelease
+```
+
+APK 在 `android/app/build/outputs/apk/release/app-release.apk`。`android/` 只提交源码，`build/`、`.gradle/` 和 `local.properties` 已在 `.gitignore` 中排除。
 
 ## 怎么导入
 
@@ -227,6 +256,12 @@ python tests\api_test.py
 ```
 
 接口测试覆盖：去重、TXT 上传、粘贴正文、摘录增删查、阅读心跳、诊断、图片代理缓存和 EPUB 内链映射。
+
+电脑与安卓同步包的单元测试（导出、导入、较新进度保留、重复书合并、zip 路径防护）：
+
+```bat
+python tests\sync_test.py
+```
 
 `tests\seed_demo.py` 可以把测试素材导入书架，方便点着玩。
 

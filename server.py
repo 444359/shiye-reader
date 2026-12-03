@@ -36,16 +36,17 @@ import logutil
 import net
 import stats
 import store
+import sync as syncmod
 import text_import
 
 BASE_DIR = Path(__file__).resolve().parent
-STATIC_DIR = BASE_DIR / "static"
+STATIC_DIR = Path(os.environ.get("SHIYE_STATIC_DIR") or (BASE_DIR / "static"))
 CACHE_DIR = store.DATA_DIR / "cache" / "img"
 MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.2"
+VERSION = "2.3"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -285,6 +286,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self._lan_info()
             if path == "/api/fonts":
                 return self._json({"fonts": fonts.list_fonts()})
+            if path == "/api/sync/manifest":
+                return self._json(syncmod.manifest(VERSION))
+
+            match = re.fullmatch(
+                r"/api/sync/book/([0-9]{14}-[0-9a-f]{6})", path
+            )
+            if match:
+                bundle = syncmod.export_bundle(match.group(1))
+                if bundle is None:
+                    return self._error("书不存在", 404)
+                return self._send_bytes(
+                    bundle,
+                    "application/zip",
+                    extra={
+                        "Content-Disposition": (
+                            f'attachment; filename="shiye-{match.group(1)}.zip"'
+                        )
+                    },
+                )
 
             match = re.fullmatch(
                 r"/api/book/([0-9]{14}-[0-9a-f]{6})/annotations", path
@@ -337,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
 
             # Static assets (only the three top-level names we ship).
             name = path.lstrip("/")
-            if name in ("app.js", "style.css", "features.js"):
+            if name in ("app.js", "style.css", "features.js", "android-tts.js"):
                 return self._serve_static(name)
             return self._error("页面不存在", 404)
         except (BrokenPipeError, ConnectionResetError):
@@ -371,6 +391,25 @@ class Handler(BaseHTTPRequestHandler):
                 except fonts.FontError as exc:
                     return self._error(str(exc), 422)
                 return self._json({"font": font})
+            if path == "/api/sync/import":
+                data = self._read_body(syncmod.MAX_BUNDLE_BYTES)
+                if data is None:
+                    return None
+                try:
+                    result = syncmod.import_bundle(data)
+                except ValueError as exc:
+                    return self._error(str(exc), 422)
+                return self._json(result)
+            if path == "/api/sync/progress":
+                data = self._read_json()
+                if data is None:
+                    return None
+                book_id = str(data.get("bookId") or "")
+                try:
+                    result = syncmod.apply_progress(book_id, data)
+                except ValueError as exc:
+                    return self._error(str(exc), 422)
+                return self._json(result)
             if path == "/api/import/url":
                 data = self._read_json()
                 if data is None:
@@ -514,6 +553,7 @@ class Handler(BaseHTTPRequestHandler):
             "readingMinutes": max(1, round(chars / 400)) if chars else 0,
             "addedAt": book.get("addedAt"),
             "lastReadAt": book.get("lastReadAt"),
+            "progressUpdatedAt": syncmod.progress_timestamp(book),
             "progress": book.get("progress") or {"chapter": 0, "ratio": 0},
             "linkMap": book.get("linkMap") or {},
             "annotationCount": len(store.list_annotations(book_id)),
@@ -562,16 +602,27 @@ class Handler(BaseHTTPRequestHandler):
             ratio = float(data.get("ratio", 0))
         except (TypeError, ValueError):
             return self._error("参数不正确", 400)
+        try:
+            updated_at = int(data.get("updatedAt") or 0)
+        except (TypeError, ValueError):
+            updated_at = 0
         summary = store.update_progress(
             book_id,
             chapter,
             ratio,
             block=data.get("block"),
             anchor=str(data.get("anchor") or ""),
+            updated_at=updated_at or None,
         )
         if not summary:
             return self._error("书不存在", 404)
-        return self._json({"ok": True, "progress": summary.get("progress")})
+        return self._json(
+            {
+                "ok": True,
+                "progress": summary.get("progress"),
+                "progressUpdatedAt": summary.get("progressUpdatedAt") or 0,
+            }
+        )
 
     def _duplicate_payload(self, duplicate: dict) -> dict:
         return {

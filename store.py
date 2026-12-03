@@ -69,6 +69,10 @@ def write_json(path: Path, data) -> None:
 
 def _summary(book: dict) -> dict:
     chapters = book.get("chapters") or []
+    progress = book.get("progress") or {"chapter": 0, "ratio": 0.0}
+    updated_at = book.get("progressUpdatedAt")
+    if not isinstance(updated_at, (int, float)):
+        updated_at = progress.get("updatedAt") if isinstance(progress, dict) else None
     return {
         "id": book["id"],
         "title": book.get("title") or "未命名",
@@ -80,7 +84,8 @@ def _summary(book: dict) -> dict:
         "chars": book.get("chars") or 0,
         "addedAt": book.get("addedAt"),
         "lastReadAt": book.get("lastReadAt"),
-        "progress": book.get("progress") or {"chapter": 0, "ratio": 0.0},
+        "progressUpdatedAt": int(updated_at) if isinstance(updated_at, (int, float)) else 0,
+        "progress": progress,
     }
 
 
@@ -151,6 +156,7 @@ def update_progress(
     ratio: float,
     block: int | None = None,
     anchor: str = "",
+    updated_at: int | None = None,
 ) -> dict | None:
     book = get_book(book_id)
     if not book:
@@ -160,7 +166,8 @@ def update_progress(
         return None
     chapter = max(0, min(int(chapter), len(chapters) - 1))
     ratio = max(0.0, min(float(ratio), 1.0))
-    progress = {"chapter": chapter, "ratio": round(ratio, 5)}
+    stamp = int(updated_at) if updated_at else int(time.time())
+    progress = {"chapter": chapter, "ratio": round(ratio, 5), "updatedAt": stamp}
     if block is not None:
         try:
             progress["block"] = max(0, min(int(block), 100000))
@@ -169,6 +176,7 @@ def update_progress(
     if anchor:
         progress["anchor"] = str(anchor)[:140]
     book["progress"] = progress
+    book["progressUpdatedAt"] = stamp
     book["lastReadAt"] = _now()
     save_book(book)
     return _summary(book)
@@ -209,6 +217,11 @@ def read_chapter_text(book: dict, index: int) -> str:
         return path.read_text(encoding="utf-8")
     except OSError:
         return ""
+
+
+def invalidate_text_cache(book_id: str) -> None:
+    with _lock:
+        _TEXT_CACHE.pop(book_id, None)
 
 
 def chapter_texts(book: dict) -> list[str]:
