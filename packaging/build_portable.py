@@ -37,6 +37,7 @@ APP_FILES = [
     "fb2_import.py",
     "rtf_import.py",
     "mht_import.py",
+    "fonts.py",
     "assets_local.py",
     "bookbuild.py",
 ]

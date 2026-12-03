@@ -1978,3 +1978,38 @@ kbd {
   #tocDrawer.drawer.open { transform: translateY(0); }
   #tocDrawer .toc-tools { padding-bottom: 4px; }
 }
+
+/* ---------------------------- 自定义字体 ---------------------------- */
+
+.font-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.font-select {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+}
+.font-select:focus { border-color: var(--accent); }
+.font-custom-row.active .font-select {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.font-custom-row .btn { padding: 8px 12px; font-size: 12px; flex: none; }
+.font-hint {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}

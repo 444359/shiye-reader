@@ -229,6 +229,15 @@
               <button type="button" data-font="sans">黑体</button>
               <button type="button" data-font="kai">楷体</button>
             </div>
+            <div class="font-custom-row" id="customFontRow">
+              <select id="customFontSelect" class="font-select" aria-label="自定义字体">
+                <option value="">自定义字体</option>
+              </select>
+              <button class="btn ghost" id="fontUploadBtn" type="button">上传字体</button>
+              <button class="btn ghost" id="fontDeleteBtn" type="button" hidden>删除</button>
+            </div>
+            <input type="file" id="fontFileInput" accept=".ttf,.otf,.woff,.woff2" hidden>
+            <p class="font-hint" id="fontHint">支持 TTF / OTF / WOFF / WOFF2，字体只保存在本机 data/fonts。</p>
           </div>
           <div class="setting-group">
             <label>字号 <output id="sizeVal"></output></label>

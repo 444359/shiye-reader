@@ -20,20 +20,20 @@
 
 ## 下载
 
-不想装 Python：到 [Releases](../../releases/latest) 下载 `shiye-portable-v2.1.0.zip`，解压后双击 `拾页.exe` 即可。内置 Python 运行时，不写注册表、不需要管理员权限。
+不想装 Python：到 [Releases](../../releases/latest) 下载 `shiye-portable-v2.2.0.zip`，解压后双击 `拾页.exe` 即可。内置 Python 运行时，不写注册表、不需要管理员权限。
 
 ## 启动
 
 ### 方式一：免安装便携版（推荐给不装 Python 的人）
 
-1. 下载 `shiye-portable-v2.1.0.zip`，解压出「拾页-便携版」文件夹
+1. 下载 `shiye-portable-v2.2.0.zip`，解压出「拾页-便携版」文件夹
 2. 把解压出的文件夹放到桌面或任意目录
 3. 双击 **`拾页.exe`**
 
 内置 Python 运行时，**不需要安装 Python、不需要管理员权限、不写注册表**。书架、笔记、图片都在程序旁边的 `data\` 里；整个文件夹复制走就是完整备份。
 
 - 手机阅读：先退出电脑上的阅读器，再双击 **`拾页-手机阅读.exe`**，在「Aa 设置 → 手机阅读」里复制带令牌的链接
-- 文件约 10.8 MB，校验值在 Release 的 `shiye-portable-v2.1.0.sha256.txt`
+- 文件约 10.8 MB，校验值在 Release 的 `shiye-portable-v2.2.0.sha256.txt`
 - 未签名 exe 首次运行可能触发 Windows SmartScreen：点「更多信息 → 仍要运行」
 - 不要只把 `拾页.exe` 单独复制出去，它需要旁边的 `app\` 和 `python\` 文件夹
 
@@ -118,6 +118,8 @@ EPUB 内部的章节跳转、脚注、注释回链会保留：点脚注会滚动
 
 自动滚动的速度在 Aa 设置里调（20–200 像素/秒），会记住。分页模式下开启自动滚动会先切到上下滚动。朗读音色取决于系统安装的语音。Windows 上 Edge 自带的中文自然音色通常最好。
 
+**自定义字体：** Aa 设置 → 字体 →「上传字体」，支持 TTF / OTF / WOFF / WOFF2。上传后从下拉框选择即会套用到正文，手机阅读也能用；字体文件只保存在本机 `data/fonts/`，删除字体不会影响书和笔记。字体版权和使用范围由上传者自行确认。
+
 ## 拾页本、氛围与足迹
 
 - **高亮 / 笔记**：在正文中选中一段文字，点「高亮」，可以选颜色并写一句笔记；同一段文字内选择效果最好
@@ -153,6 +155,7 @@ data/
   stats.json                每日阅读时长
   reader.log                运行日志（诊断面板读取）
   lan_token.txt             手机阅读授权令牌（第一次 --lan 启动时生成）
+  fonts/                    上传的自定义字体和索引
   cache/img/                远程图片代理缓存
 ```
 
@@ -180,6 +183,7 @@ rtf_import.py       RTF 纯文本提取
 mht_import.py       MHT / MHTML 单文件网页导入
 assets_local.py     图片下载、代理回退与本地资源命名
 bookbuild.py        统一书模型落盘
+fonts.py            自定义字体存储与索引
 static/             前端（index.html / app.js / features.js / style.css）
 packaging/          便携版构建脚本与 C# 启动器源码
 dist/               构建产物：拾页-便携版.zip / sha256

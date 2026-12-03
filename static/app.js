@@ -9,7 +9,7 @@ const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selec
 
 const THEMES = ['day', 'paper', 'sage', 'dark', 'black'];
 const THEME_LABELS = { day: '日间', paper: '纸色', sage: '护眼', dark: '夜间', black: '纯黑' };
-const DEFAULT_SETTINGS = { theme: 'paper', font: 'serif', size: 19, line: 1.9, width: 720, autoSpeed: 60, mode: 'paged' };
+const DEFAULT_SETTINGS = { theme: 'paper', font: 'serif', customFont: '', fontFamily: '', size: 19, line: 1.9, width: 720, autoSpeed: 60, mode: 'paged' };
 
 const PALETTES = [
   ['#6a5142', '#33251e'],
@@ -24,6 +24,7 @@ const PALETTES = [
 
 const state = {
   books: [],
+  fonts: [],
   shelfQuery: '',
   shelfSort: loadShelfSort(),
   shelfCategory: loadShelfCategory(),
@@ -78,6 +79,7 @@ let dragDepth = 0;
 let bookPressTimer = null;
 let bookPressStart = null;
 let pendingRelayoutPosition = null;
+let customFontFace = null;
 
 /* ------------------------------- helpers -------------------------------- */
 
@@ -139,6 +141,14 @@ function loadSettings() {
     const merged = { ...DEFAULT_SETTINGS, ...raw };
     if (!THEMES.includes(merged.theme)) merged.theme = DEFAULT_SETTINGS.theme;
     if (!['paged', 'scroll'].includes(merged.mode)) merged.mode = DEFAULT_SETTINGS.mode;
+    if (!['serif', 'sans', 'kai', 'custom'].includes(merged.font)) merged.font = 'serif';
+    merged.customFont = String(merged.customFont || '');
+    merged.fontFamily = String(merged.fontFamily || '');
+    if (merged.font === 'custom' && (!merged.customFont || !merged.fontFamily)) {
+      merged.font = 'serif';
+      merged.customFont = '';
+      merged.fontFamily = '';
+    }
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -636,7 +646,11 @@ function applySettings() {
   root.setProperty('--reader-size', `${settings.size}px`);
   root.setProperty('--reader-line', String(settings.line));
   root.setProperty('--reader-width', `${settings.width}px`);
-  root.setProperty('--reader-font', `var(--font-${settings.font})`);
+  const customFamily = settings.font === 'custom' && settings.fontFamily;
+  root.setProperty(
+    '--reader-font',
+    customFamily ? `"${settings.fontFamily}", var(--font-serif)` : `var(--font-${settings.font})`
+  );
 
   $$('#themeGrid button').forEach((button) => {
     button.classList.toggle('active', button.dataset.theme === settings.theme);
@@ -644,6 +658,12 @@ function applySettings() {
   $$('#fontSeg button').forEach((button) => {
     button.classList.toggle('active', button.dataset.font === settings.font);
   });
+  const customRow = $('#customFontRow');
+  if (customRow) customRow.classList.toggle('active', settings.font === 'custom');
+  const customSelect = $('#customFontSelect');
+  if (customSelect) customSelect.value = settings.font === 'custom' ? settings.customFont : '';
+  const deleteBtn = $('#fontDeleteBtn');
+  if (deleteBtn) deleteBtn.hidden = !settings.customFont;
   $$('#modeSeg button').forEach((button) => {
     button.classList.toggle('active', button.dataset.mode === settings.mode);
   });
@@ -669,6 +689,133 @@ function cycleTheme() {
   applySettings();
   persistSettings();
   showToast(`主题：${THEME_LABELS[settings.theme]}`, 1400);
+}
+
+/* ----------------------------- custom fonts ----------------------------- */
+
+function removeCustomFontFace() {
+  if (!customFontFace) return;
+  try {
+    document.fonts.delete(customFontFace);
+  } catch {
+    /* ignore */
+  }
+  customFontFace = null;
+}
+
+function selectStandardFont(font) {
+  const next = ['serif', 'sans', 'kai'].includes(font) ? font : 'serif';
+  removeCustomFontFace();
+  settings.font = next;
+  settings.customFont = '';
+  settings.fontFamily = '';
+  applySettings();
+  persistSettings();
+}
+
+async function loadCustomFont(entry, options = {}) {
+  if (!entry || !entry.url) return false;
+  if (!('FontFace' in window) || !document.fonts) {
+    showToast('当前浏览器不支持自定义字体');
+    return false;
+  }
+  const family = `ShiyeCustom_${entry.id}`;
+  try {
+    const face = new FontFace(family, `url("${entry.url}")`);
+    await face.load();
+    removeCustomFontFace();
+    document.fonts.add(face);
+    customFontFace = face;
+    settings.font = 'custom';
+    settings.customFont = entry.id;
+    settings.fontFamily = family;
+    applySettings();
+    if (options.persist !== false) persistSettings();
+    return true;
+  } catch {
+    showToast('字体加载失败，文件可能已损坏');
+    return false;
+  }
+}
+
+function renderFontOptions() {
+  const select = $('#customFontSelect');
+  if (!select) return;
+  clearNode(select);
+  const placeholder = el('option', '', '自定义字体');
+  placeholder.value = '';
+  select.append(placeholder);
+  state.fonts.forEach((font) => {
+    const option = el('option', '', font.name || '自定义字体');
+    option.value = font.id;
+    select.append(option);
+  });
+  const known = state.fonts.some((font) => font.id === settings.customFont);
+  select.value = known ? settings.customFont : '';
+  const deleteBtn = $('#fontDeleteBtn');
+  if (deleteBtn) deleteBtn.hidden = !known;
+  const hint = $('#fontHint');
+  if (hint) {
+    hint.textContent = state.fonts.length
+      ? '支持 TTF / OTF / WOFF / WOFF2，字体只保存在本机 data/fonts。'
+      : '还没有自定义字体。支持 TTF / OTF / WOFF / WOFF2，文件只保存在本机。';
+  }
+}
+
+async function refreshFonts() {
+  try {
+    const data = await api('/api/fonts');
+    state.fonts = data.fonts || [];
+    renderFontOptions();
+  } catch {
+    state.fonts = [];
+    renderFontOptions();
+    return;
+  }
+  if (settings.font !== 'custom') return;
+  const entry = state.fonts.find((font) => font.id === settings.customFont);
+  if (entry) {
+    await loadCustomFont(entry, { persist: false });
+  } else {
+    selectStandardFont('serif');
+  }
+}
+
+async function uploadCustomFont(file) {
+  if (!file) return;
+  const suffix = (file.name.split('.').pop() || '').toLowerCase();
+  if (!['ttf', 'otf', 'woff', 'woff2'].includes(suffix)) {
+    showToast('只支持 TTF / OTF / WOFF / WOFF2 字体');
+    return;
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    showToast('字体文件太大，最多 20 MB');
+    return;
+  }
+  const button = $('#fontUploadBtn');
+  const label = button ? button.textContent : '';
+  if (button) {
+    button.disabled = true;
+    button.textContent = '上传中…';
+  }
+  try {
+    const data = await api(`/api/fonts?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      body: file,
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    });
+    await refreshFonts();
+    const entry = state.fonts.find((font) => font.id === (data.font && data.font.id));
+    if (entry) await loadCustomFont(entry);
+    showToast(`字体已添加：${entry ? entry.name : file.name}`, 1800);
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = label;
+    }
+  }
 }
 
 /* -------------------------------- shelf --------------------------------- */
@@ -2903,9 +3050,40 @@ function bindEvents() {
   $('#fontSeg').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-font]');
     if (!button) return;
-    settings.font = button.dataset.font;
-    applySettings();
-    persistSettings();
+    selectStandardFont(button.dataset.font);
+  });
+  $('#fontUploadBtn').addEventListener('click', () => $('#fontFileInput').click());
+  $('#fontFileInput').addEventListener('change', (event) => {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = '';
+    uploadCustomFont(file);
+  });
+  $('#customFontSelect').addEventListener('change', async (event) => {
+    const entry = state.fonts.find((font) => font.id === event.target.value);
+    if (!entry) {
+      selectStandardFont('serif');
+      return;
+    }
+    await loadCustomFont(entry);
+  });
+  $('#fontDeleteBtn').addEventListener('click', async () => {
+    const fontId = settings.customFont || $('#customFontSelect').value;
+    const entry = state.fonts.find((font) => font.id === fontId);
+    if (!entry) return;
+    const ok = await showConfirm({
+      title: `删除字体「${entry.name || '自定义字体'}」？`,
+      message: '字体文件会从本机删除，正在使用它的书会回到宋体。',
+      okText: '删除',
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/fonts/${entry.id}`, { method: 'DELETE' });
+      if (settings.customFont === entry.id) selectStandardFont('serif');
+      await refreshFonts();
+      showToast('字体已删除');
+    } catch (error) {
+      showToast(error.message);
+    }
   });
   $('#sizeRange').addEventListener('input', (event) => {
     settings.size = parseInt(event.target.value, 10);
@@ -3385,6 +3563,7 @@ function init() {
     synth.onvoiceschanged = populateVoices;
     setTimeout(populateVoices, 600);
   }
+  refreshFonts().catch(() => {});
   route();
 }
 

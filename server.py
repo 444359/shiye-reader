@@ -29,6 +29,7 @@ import assets_local
 import book_import
 import bookbuild
 import epub_import
+import fonts
 import html_import
 import importer
 import logutil
@@ -43,7 +44,8 @@ CACHE_DIR = store.DATA_DIR / "cache" / "img"
 MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
-VERSION = "2.1"
+MAX_FONT_BODY = 20 * 1024 * 1024
+VERSION = "2.2"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -281,6 +283,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._diagnostics()
             if path == "/api/lan":
                 return self._lan_info()
+            if path == "/api/fonts":
+                return self._json({"fonts": fonts.list_fonts()})
 
             match = re.fullmatch(
                 r"/api/book/([0-9]{14}-[0-9a-f]{6})/annotations", path
@@ -308,6 +312,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._proxy_image(
                     (query.get("u") or [""])[0], (query.get("r") or [""])[0]
                 )
+
+            match = re.fullmatch(
+                r"/fonts/([0-9a-f]{12}\.(?:ttf|otf|woff2?))", path
+            )
+            if match:
+                return self._serve_font(match.group(1))
 
             match = re.fullmatch(
                 r"/assets/([0-9]{14}-[0-9a-f]{6})/([0-9a-f]{12}\.[a-z0-9]+)", path
@@ -339,7 +349,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._check_access():
             return None
-        path = urllib.parse.urlparse(self.path).path
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
         try:
             if path.startswith("/api/") and not self._origin_allowed():
                 return self._error("来源不被允许", 403)
@@ -349,6 +361,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return None
+            if path == "/api/fonts":
+                data = self._read_body(MAX_FONT_BODY)
+                if data is None:
+                    return None
+                name = (query.get("name") or [""])[0]
+                try:
+                    font = fonts.save_font(name, data)
+                except fonts.FontError as exc:
+                    return self._error(str(exc), 422)
+                return self._json({"font": font})
             if path == "/api/import/url":
                 data = self._read_json()
                 if data is None:
@@ -441,6 +463,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         path = urllib.parse.urlparse(self.path).path
         try:
+            match = re.fullmatch(r"/api/fonts/([0-9a-f]{12})", path)
+            if match:
+                return self._json({"ok": fonts.delete_font(match.group(1))})
             match = re.fullmatch(
                 r"/api/book/([0-9]{14}-[0-9a-f]{6})/annotations/(a[0-9a-f]{10})", path
             )
@@ -778,6 +803,22 @@ class Handler(BaseHTTPRequestHandler):
                 "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
                 "Cross-Origin-Resource-Policy": "same-origin",
             },
+        )
+
+    def _serve_font(self, filename: str):
+        result = fonts.font_file(filename)
+        if not result:
+            return self._error("字体不存在", 404)
+        path, ctype = result
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return self._error("字体读取失败", 500)
+        return self._send_bytes(
+            data,
+            ctype,
+            cache="public, max-age=31536000, immutable",
+            extra={"Cross-Origin-Resource-Policy": "same-origin"},
         )
 
     def _proxy_image(self, url: str, referer: str):
