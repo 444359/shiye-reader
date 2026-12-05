@@ -263,9 +263,13 @@
             <input id="autoSpeedRange" type="range" min="20" max="200" step="10">
           </div>
           <div class="setting-group">
-            <label>手机阅读</label>
-            <div class="lan-info" id="lanInfo">当前只在 127.0.0.1 上运行。</div>
-            <button class="btn ghost lan-copy" id="copyLanBtn" type="button" hidden>复制带授权的手机链接</button>
+            <label>手机 / 远程阅读</label>
+            <label class="switch-row lan-toggle">
+              <input type="checkbox" id="lanToggle">
+              <span>允许手机访问这台电脑的书架</span>
+            </label>
+            <div class="lan-info" id="lanInfo">关闭时只有这台电脑能打开。</div>
+            <button class="btn ghost lan-copy" id="copyLanBtn" type="button" hidden>复制手机链接</button>
           </div>
           <div class="setting-group">
             <label>快捷键</label>

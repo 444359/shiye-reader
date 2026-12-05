@@ -1335,6 +1335,7 @@ kbd {
 .lan-info { font-size: 12px; color: var(--muted); line-height: 1.8; word-break: break-all; }
 .lan-info a { color: var(--accent); }
 .lan-copy { margin-top: 10px; font-size: 12px; }
+.lan-toggle { margin-bottom: 8px; }
 
 .switch-row { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--ink); }
 .switch-row input { accent-color: var(--accent); width: 16px; height: 16px; }

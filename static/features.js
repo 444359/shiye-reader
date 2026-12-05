@@ -903,41 +903,74 @@
 
   /* -------------------------------- LAN --------------------------------- */
 
-  async function loadLanInfo() {
+  function renderLanInfo(data) {
     const box = $('#lanInfo');
     const copyButton = $('#copyLanBtn');
+    const toggle = $('#lanToggle');
+    if (!box) return;
+    if (toggle) toggle.checked = Boolean(data && data.enabled);
+    while (box.firstChild) box.removeChild(box.firstChild);
+    if (!data || !data.enabled) {
+      F.lanUrls = [];
+      box.textContent =
+        '已关闭，只有这台电脑能打开。打开后，手机在同一 Wi-Fi 或登录同一 Tailscale 网络即可访问。';
+      if (copyButton) copyButton.hidden = true;
+      return;
+    }
+    F.lanUrls = data.urls || [];
+    const hint = el('p', '', '手机打开下面任意一条；在外面用 100.x（Tailscale）那条：');
+    box.append(hint);
+    F.lanUrls.forEach((url) => {
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = url;
+      box.append(link);
+      box.append(document.createElement('br'));
+    });
+    if (copyButton) copyButton.hidden = !F.lanUrls.length;
+  }
+
+  async function loadLanInfo() {
+    const box = $('#lanInfo');
+    const toggle = $('#lanToggle');
     if (!box) return;
     try {
       const data = await api('/api/lan');
-      while (box.firstChild) box.removeChild(box.firstChild);
-      if (!data.enabled) {
-        box.textContent =
-          '当前只允许本机访问。想用手机读：先退出阅读器，再双击文件夹里的「启动手机阅读.cmd」。';
-        if (copyButton) copyButton.hidden = true;
-        return;
-      }
-      const hint = el('p', '', '手机与电脑连同一个 Wi-Fi，然后用浏览器打开：');
-      box.append(hint);
-      F.lanUrls = data.urls || [];
-      F.lanUrls.forEach((url) => {
-        const link = document.createElement('a');
-        link.href = url;
-        link.target = '_blank';
-        link.rel = 'noopener';
-        link.textContent = url;
-        box.append(link);
-        box.append(document.createElement('br'));
-      });
-      if (copyButton) copyButton.hidden = !F.lanUrls.length;
+      renderLanInfo(data);
     } catch {
+      if (toggle) toggle.checked = false;
       box.textContent = '暂时无法读取手机访问信息。';
+    }
+  }
+
+  async function setLanEnabled(enabled) {
+    const toggle = $('#lanToggle');
+    const box = $('#lanInfo');
+    if (toggle) toggle.disabled = true;
+    if (box) box.textContent = enabled ? '正在开启手机访问…' : '正在关闭手机访问…';
+    try {
+      const data = await api('/api/lan', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: Boolean(enabled) })
+      });
+      renderLanInfo(data);
+      showToast(enabled ? '手机访问已开启' : '手机访问已关闭');
+    } catch (error) {
+      if (toggle) toggle.checked = !enabled;
+      showToast(error.message);
+      await loadLanInfo();
+    } finally {
+      if (toggle) toggle.disabled = false;
     }
   }
 
   async function copyLanUrl() {
     if (!F.lanUrls.length) return;
+    const remote = F.lanUrls.find((url) => /\/\/100\./.test(url)) || F.lanUrls[0];
     try {
-      await navigator.clipboard.writeText(F.lanUrls[0]);
+      await navigator.clipboard.writeText(remote);
       showToast('手机链接已复制');
     } catch {
       showToast('复制失败，请手动选中链接');
@@ -995,7 +1028,11 @@
     $('#downloadQuote').addEventListener('click', downloadQuote);
     $('#diagnosticsBtn').addEventListener('click', openDiagnostics);
     $('#copyLanBtn').addEventListener('click', copyLanUrl);
+    $('#lanToggle')?.addEventListener('change', (event) => {
+      setLanEnabled(event.target.checked);
+    });
     $('#settingsBtn').addEventListener('click', () => setTimeout(loadLanInfo, 80));
+    $('#barSettingsBtn')?.addEventListener('click', () => setTimeout(loadLanInfo, 80));
     $('#ttsBtn').addEventListener('click', () => {
       setTimeout(() => {
         $('#sceneAutoBtn').textContent = state.auto.active ? '暂停自动滚动' : '开始自动滚动';

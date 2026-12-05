@@ -46,7 +46,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.3"
+VERSION = "2.3.1"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -226,8 +226,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check_access(self) -> bool:
         server = self.server
-        if not getattr(server, "lan_mode", False) or self._client_is_local():
+        if self._client_is_local():
             return True
+        if not getattr(server, "lan_mode", False):
+            self.close_connection = True
+            self._send_bytes(
+                "<!doctype html><meta charset='utf-8'><title>手机访问未开启</title>"
+                "<body style='font-family:sans-serif;padding:40px;line-height:1.8'>"
+                "<h1>手机访问未开启</h1>"
+                "<p>请在电脑上的拾页「Aa 设置 → 手机 / 远程阅读」打开开关。</p>",
+                "text/html; charset=utf-8",
+                403,
+            )
+            return False
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
         query_token = (query.get("t") or [""])[0]
@@ -391,6 +402,11 @@ class Handler(BaseHTTPRequestHandler):
                 except fonts.FontError as exc:
                     return self._error(str(exc), 422)
                 return self._json({"font": font})
+            if path == "/api/lan":
+                data = self._read_json()
+                if data is None:
+                    return None
+                return self._set_lan(data)
             if path == "/api/sync/import":
                 data = self._read_body(syncmod.MAX_BUNDLE_BYTES)
                 if data is None:
@@ -734,7 +750,7 @@ class Handler(BaseHTTPRequestHandler):
     def _lan_info(self):
         server = self.server
         if not getattr(server, "lan_mode", False):
-            return self._json({"enabled": False})
+            return self._json({"enabled": False, "port": server.server_port})
         token = getattr(server, "lan_token", "")
         return self._json(
             {
@@ -744,6 +760,21 @@ class Handler(BaseHTTPRequestHandler):
                 "token": token if self._client_is_local() else "",
             }
         )
+
+    def _set_lan(self, data):
+        # Only the computer itself may open or close remote access.
+        if not self._client_is_local():
+            return self._error("只有本机可以切换手机访问", 403)
+        if not isinstance(data, dict):
+            return self._error("参数不正确", 400)
+        enabled = bool(data.get("enabled"))
+        server = self.server
+        server.lan_mode = enabled
+        if enabled:
+            server.lan_token = load_lan_token()
+        save_lan_enabled(enabled)
+        logger.info("phone access %s", "enabled" if enabled else "disabled")
+        return self._lan_info()
 
     def _import_url(self, data):
         if not isinstance(data, dict):
@@ -963,6 +994,23 @@ def load_lan_token() -> str:
     return token
 
 
+def load_lan_enabled() -> bool:
+    """Whether the phone/remote access switch was on at the last exit."""
+    path = store.DATA_DIR / "lan_mode.txt"
+    try:
+        return path.read_text(encoding="utf-8").strip() in ("1", "on", "true", "yes")
+    except OSError:
+        return False
+
+
+def save_lan_enabled(enabled: bool) -> None:
+    path = store.DATA_DIR / "lan_mode.txt"
+    try:
+        path.write_text("1" if enabled else "0", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def data_dir_size() -> int:
     total = 0
     for path in store.DATA_DIR.rglob("*"):
@@ -1016,7 +1064,10 @@ def main() -> None:
             webbrowser.open(url)
         return
 
-    host = "0.0.0.0" if args.lan else "127.0.0.1"
+    # Always open the LAN-capable listener so the in-app switch can turn
+    # remote access on without restarting.  While the switch is off,
+    # _check_access rejects every non-local request.
+    host = "0.0.0.0"
     server = None
     port = args.port
     for candidate in range(args.port, args.port + 11):
@@ -1031,15 +1082,20 @@ def main() -> None:
         raise SystemExit(1)
 
     if args.lan:
+        save_lan_enabled(True)
+    lan_enabled = args.lan or load_lan_enabled()
+    if lan_enabled:
         server.lan_mode = True
         server.lan_token = load_lan_token()
 
     url = f"http://127.0.0.1:{port}/"
     print(f"Shiye reader running at {url}")
-    if args.lan:
+    if lan_enabled:
+        server.lan_mode = True
+        server.lan_token = server.lan_token or load_lan_token()
         for phone_url in lan_urls(port, server.lan_token):
             print(f"Phone reading: {phone_url}")
-    logger.info("server started on port %s lan=%s", port, args.lan)
+    logger.info("server started on port %s lan=%s", port, lan_enabled)
     print("Press Ctrl+C to stop.")
     if not args.no_browser:
         threading.Timer(0.7, lambda: webbrowser.open(url)).start()
