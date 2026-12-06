@@ -627,19 +627,41 @@ class Handler(BaseHTTPRequestHandler):
             updated_at = int(data.get("updatedAt") or 0)
         except (TypeError, ValueError):
             updated_at = 0
+        if updated_at:
+            try:
+                result = syncmod.apply_progress(
+                    book_id,
+                    {
+                        "chapter": chapter,
+                        "ratio": ratio,
+                        "block": data.get("block"),
+                        "anchor": str(data.get("anchor") or ""),
+                        "updatedAt": updated_at,
+                    },
+                )
+            except ValueError as exc:
+                return self._error(str(exc), 422)
+            return self._json(
+                {
+                    "ok": True,
+                    "applied": result.get("applied", False),
+                    "progress": result.get("progress"),
+                    "progressUpdatedAt": result.get("progressUpdatedAt") or 0,
+                }
+            )
         summary = store.update_progress(
             book_id,
             chapter,
             ratio,
             block=data.get("block"),
             anchor=str(data.get("anchor") or ""),
-            updated_at=updated_at or None,
         )
         if not summary:
             return self._error("书不存在", 404)
         return self._json(
             {
                 "ok": True,
+                "applied": True,
                 "progress": summary.get("progress"),
                 "progressUpdatedAt": summary.get("progressUpdatedAt") or 0,
             }

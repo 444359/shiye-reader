@@ -1296,6 +1296,10 @@ kbd {
 
 .head-actions { display: flex; align-items: center; gap: 10px; }
 .notebook-entry { padding: 8px 16px; font-size: 13px; }
+.shelf-lan-entry { display: flex; align-items: center; gap: 6px; }
+.shelf-lan-entry svg { width: 15px; height: 15px; flex: none; }
+.lan-modal-card { max-width: 460px; }
+.lan-modal-hint { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .count-pill {
   display: inline-block;
   min-width: 18px;
@@ -1609,6 +1613,7 @@ kbd {
   .foot-links { gap: 16px; }
   .head-actions { gap: 6px; }
   .notebook-entry { padding: 7px 12px; font-size: 12px; }
+  .shelf-lan-entry { display: none; }
   .stats-strip { gap: 14px; padding: 14px 16px; margin-top: 14px; }
   .stat-block { min-width: 54px; }
   .stat-block strong { font-size: 20px; }

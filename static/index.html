@@ -25,6 +25,13 @@
           </div>
         </div>
         <div class="head-actions">
+          <button class="btn subtle notebook-entry shelf-lan-entry" id="shelfLanBtn" type="button" title="手机 / 远程阅读">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="7" y="2.7" width="10" height="18.6" rx="2.1" fill="none" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M10.4 18.3h3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            <span class="shelf-lan-text">手机访问</span>
+          </button>
           <button class="btn subtle notebook-entry" id="notebookBtn" type="button">
             拾页本 <span class="count-pill" id="notebookCount"></span>
           </button>
@@ -443,6 +450,22 @@
         <button class="btn ghost" type="button" data-close="textImportModal">取消</button>
         <button class="btn primary" id="saveTextImport" type="button">保存为书</button>
       </div>
+    </div>
+  </div>
+
+  <div id="lanModal" class="modal" hidden>
+    <div class="modal-card lan-modal-card">
+      <div class="modal-head">
+        <h3>手机 / 远程阅读</h3>
+        <button class="icon-btn modal-close" type="button" data-close="lanModal" aria-label="关闭">×</button>
+      </div>
+      <p class="lan-modal-hint">同一 Wi-Fi 或同一个 Tailscale 网络都可以。打开开关后，复制手机所在网络对应的链接。</p>
+      <label class="switch-row lan-toggle">
+        <input type="checkbox" id="lanToggleShelf">
+        <span>允许手机访问这台电脑的书架</span>
+      </label>
+      <div class="lan-info" id="lanInfoShelf">正在读取手机访问状态…</div>
+      <button class="btn ghost lan-copy" id="copyLanBtnShelf" type="button" hidden>复制 Tailscale 链接</button>
     </div>
   </div>
 

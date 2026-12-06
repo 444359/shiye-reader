@@ -921,21 +921,20 @@
     }
   }
 
-  function renderLanInfo(data) {
-    const box = $('#lanInfo');
-    const copyButton = $('#copyLanBtn');
-    const toggle = $('#lanToggle');
-    if (!box) return;
-    if (toggle) toggle.checked = Boolean(data && data.enabled);
+  function lanToggles() {
+    return ['#lanToggle', '#lanToggleShelf'].map((id) => $(id)).filter(Boolean);
+  }
+
+  function lanBoxes() {
+    return ['#lanInfo', '#lanInfoShelf'].map((id) => $(id)).filter(Boolean);
+  }
+
+  function lanCopyButtons() {
+    return ['#copyLanBtn', '#copyLanBtnShelf'].map((id) => $(id)).filter(Boolean);
+  }
+
+  function fillLanBox(box) {
     while (box.firstChild) box.removeChild(box.firstChild);
-    if (!data || !data.enabled) {
-      F.lanUrls = [];
-      box.textContent =
-        '已关闭，只有这台电脑能打开。打开后，手机在同一 Wi-Fi 或登录同一 Tailscale 网络即可访问。';
-      if (copyButton) copyButton.hidden = true;
-      return;
-    }
-    F.lanUrls = data.urls || [];
     const hint = el('p', '', '已开启。按手机所在网络选择对应链接：');
     box.append(hint);
     F.lanUrls.forEach((url) => {
@@ -955,32 +954,63 @@
       group.append(link);
       box.append(group);
     });
-    if (copyButton) {
-      copyButton.hidden = !F.lanUrls.length;
-      copyButton.textContent = F.lanUrls.some((url) => /\/\/100\./.test(url))
-        ? '复制 Tailscale 链接'
-        : '复制手机链接';
+  }
+
+  function renderLanInfo(data) {
+    const boxes = lanBoxes();
+    if (!boxes.length) return;
+    const enabled = Boolean(data && data.enabled);
+    lanToggles().forEach((toggle) => {
+      toggle.checked = enabled;
+    });
+    boxes.forEach((box) => {
+      while (box.firstChild) box.removeChild(box.firstChild);
+      if (!enabled) {
+        box.textContent =
+          '已关闭，只有这台电脑能打开。打开后，手机在同一 Wi-Fi 或登录同一 Tailscale 网络即可访问。';
+      }
+    });
+    if (!enabled) {
+      F.lanUrls = [];
+      lanCopyButtons().forEach((button) => {
+        button.hidden = true;
+      });
+      return;
     }
+    F.lanUrls = data.urls || [];
+    boxes.forEach(fillLanBox);
+    const hasTailscale = F.lanUrls.some((url) => /\/\/100\./.test(url));
+    lanCopyButtons().forEach((button) => {
+      button.hidden = !F.lanUrls.length;
+      button.textContent = hasTailscale ? '复制 Tailscale 链接' : '复制手机链接';
+    });
   }
 
   async function loadLanInfo() {
-    const box = $('#lanInfo');
-    const toggle = $('#lanToggle');
-    if (!box) return;
+    const boxes = lanBoxes();
+    if (!boxes.length) return;
     try {
       const data = await api('/api/lan');
       renderLanInfo(data);
     } catch {
-      if (toggle) toggle.checked = false;
-      box.textContent = '暂时无法读取手机访问信息。';
+      lanToggles().forEach((toggle) => {
+        toggle.checked = false;
+      });
+      boxes.forEach((box) => {
+        box.textContent = '暂时无法读取手机访问信息。';
+      });
     }
   }
 
   async function setLanEnabled(enabled) {
-    const toggle = $('#lanToggle');
-    const box = $('#lanInfo');
-    if (toggle) toggle.disabled = true;
-    if (box) box.textContent = enabled ? '正在开启手机访问…' : '正在关闭手机访问…';
+    const toggles = lanToggles();
+    const boxes = lanBoxes();
+    toggles.forEach((toggle) => {
+      toggle.disabled = true;
+    });
+    boxes.forEach((box) => {
+      box.textContent = enabled ? '正在开启手机访问…' : '正在关闭手机访问…';
+    });
     try {
       const data = await api('/api/lan', {
         method: 'POST',
@@ -989,11 +1019,15 @@
       renderLanInfo(data);
       showToast(enabled ? '手机访问已开启' : '手机访问已关闭');
     } catch (error) {
-      if (toggle) toggle.checked = !enabled;
+      toggles.forEach((toggle) => {
+        toggle.checked = !enabled;
+      });
       showToast(error.message);
       await loadLanInfo();
     } finally {
-      if (toggle) toggle.disabled = false;
+      toggles.forEach((toggle) => {
+        toggle.disabled = false;
+      });
     }
   }
 
@@ -1003,9 +1037,17 @@
     await copyText(remote);
   }
 
+  function openLanModal() {
+    const modal = $('#lanModal');
+    if (!modal) return;
+    modal.hidden = false;
+    loadLanInfo();
+  }
+
   /* ------------------------------- events ------------------------------- */
 
   function bind() {
+    $('#shelfLanBtn')?.addEventListener('click', openLanModal);
     $('#notebookBtn').addEventListener('click', openNotebook);
     $('#notebookSeg').addEventListener('click', (event) => {
       const button = event.target.closest('button[data-scope]');
@@ -1054,7 +1096,11 @@
     $('#downloadQuote').addEventListener('click', downloadQuote);
     $('#diagnosticsBtn').addEventListener('click', openDiagnostics);
     $('#copyLanBtn').addEventListener('click', copyLanUrl);
+    $('#copyLanBtnShelf')?.addEventListener('click', copyLanUrl);
     $('#lanToggle')?.addEventListener('change', (event) => {
+      setLanEnabled(event.target.checked);
+    });
+    $('#lanToggleShelf')?.addEventListener('change', (event) => {
       setLanEnabled(event.target.checked);
     });
     $('#settingsBtn').addEventListener('click', () => setTimeout(loadLanInfo, 80));

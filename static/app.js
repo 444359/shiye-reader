@@ -72,6 +72,10 @@ const state = {
 
 let settings = loadSettings();
 let saveTimer = null;
+const PROGRESS_LOCAL_PREFIX = 'shiye.progress.';
+const PROGRESS_PENDING_KEY = 'shiye.progressPending';
+let progressFlushBusy = false;
+let initialRoute = true;
 let progressRaf = 0;
 let toastTimer = null;
 let restoreTimer = null;
@@ -1234,6 +1238,8 @@ function openBook(bookId) {
 }
 
 async function route() {
+  const firstLoad = initialRoute;
+  initialRoute = false;
   const hash = location.hash || '';
   const match = hash.match(/^#\/book\/([0-9]{14}-[0-9a-f]{6})(?:\/(\d+))?$/);
   if (!match) {
@@ -1243,7 +1249,9 @@ async function route() {
   const bookId = match[1];
   const chapterParam = match[2] !== undefined ? parseInt(match[2], 10) : null;
   try {
-    await renderBook(bookId, chapterParam);
+    // A Home Screen shortcut may contain an old chapter in its hash.
+    // On the first load, prefer the saved/local progress instead.
+    await renderBook(bookId, firstLoad ? null : chapterParam);
   } catch (error) {
     showToast(error.message || '打开失败');
     history.replaceState(null, '', location.pathname + location.search);
@@ -1256,6 +1264,7 @@ async function renderBook(bookId, chapterParam) {
   if (isNewBook) {
     const meta = await api(`/api/book/${bookId}`);
     state.book = meta;
+    mergeLocalProgress(meta);
     state.chapter = -1;
     state.renderedFor = '';
     state.lastPayload = null;
@@ -1302,7 +1311,7 @@ async function renderBook(bookId, chapterParam) {
     applyReaderMode();
     if (isPaged()) scheduleReaderRelayout();
   }
-  const canonical = `#/book/${bookId}/${state.chapter}`;
+  const canonical = `#/book/${bookId}`;
   if (location.hash !== canonical) {
     history.replaceState(null, '', canonical);
   }
@@ -1664,6 +1673,165 @@ function progressPayload() {
   };
 }
 
+function progressLocalKey(bookId) {
+  return `${PROGRESS_LOCAL_PREFIX}${bookId}`;
+}
+
+function normalizeProgress(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const chapter = Math.max(0, Math.floor(Number(payload.chapter) || 0));
+  const ratio = Math.min(1, Math.max(0, Number(payload.ratio) || 0));
+  const result = { chapter, ratio };
+  if (payload.block !== undefined && Number.isFinite(Number(payload.block))) {
+    result.block = Math.max(0, Math.floor(Number(payload.block)));
+  }
+  if (payload.anchor) result.anchor = String(payload.anchor).slice(0, 140);
+  return result;
+}
+
+function readLocalProgress(bookId) {
+  try {
+    const raw = localStorage.getItem(progressLocalKey(bookId));
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    const progress = normalizeProgress(data);
+    if (!progress) return null;
+    return { ...progress, ts: Math.max(0, Number(data.ts) || 0) };
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalProgress(bookId, payload, ts = Date.now()) {
+  const progress = normalizeProgress(payload);
+  if (!progress) return;
+  try {
+    localStorage.setItem(
+      progressLocalKey(bookId),
+      JSON.stringify({ ...progress, ts: Math.max(0, Number(ts) || 0) })
+    );
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+function readPendingProgress() {
+  try {
+    const raw = localStorage.getItem(PROGRESS_PENDING_KEY);
+    if (!raw) return {};
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+    const result = {};
+    Object.entries(data).forEach(([bookId, value]) => {
+      const progress = normalizeProgress(value);
+      if (progress) result[bookId] = { ...progress, ts: Math.max(0, Number(value.ts) || 0) };
+    });
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writePendingProgress(map) {
+  try {
+    localStorage.setItem(PROGRESS_PENDING_KEY, JSON.stringify(map || {}));
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+function queuePendingProgress(bookId, payload, ts = Date.now()) {
+  const progress = normalizeProgress(payload);
+  if (!progress) return;
+  const map = readPendingProgress();
+  map[bookId] = { ...progress, ts: Math.max(0, Number(ts) || Date.now()) };
+  writePendingProgress(map);
+}
+
+function clearPendingProgress(bookId) {
+  const map = readPendingProgress();
+  if (!(bookId in map)) return;
+  delete map[bookId];
+  writePendingProgress(map);
+}
+
+async function sendProgress(bookId, payload, options = {}) {
+  const body = normalizeProgress(payload);
+  if (!body) throw new Error('进度内容无效');
+  const updatedAt = Math.floor(Number(options.updatedAt) || 0);
+  if (updatedAt > 0) body.updatedAt = updatedAt;
+  const localTs = Math.max(0, Number(options.localTs) || 0);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    const res = await fetch(`/api/book/${bookId}/progress`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      keepalive: true,
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`进度保存失败（${res.status}）`);
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    const current = readLocalProgress(bookId);
+    if (!current || !localTs || current.ts <= localTs) {
+      const saved = data && data.progress ? data.progress : body;
+      const serverTs = data && data.progressUpdatedAt
+        ? Number(data.progressUpdatedAt) * 1000
+        : Date.now();
+      writeLocalProgress(bookId, saved, serverTs);
+    }
+    clearPendingProgress(bookId);
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function flushPendingProgress() {
+  if (progressFlushBusy || navigator.onLine === false) return;
+  progressFlushBusy = true;
+  try {
+    const pending = readPendingProgress();
+    for (const [bookId, payload] of Object.entries(pending)) {
+      try {
+        await sendProgress(bookId, payload, {
+          updatedAt: payload.ts,
+          localTs: payload.ts,
+        });
+      } catch {
+        // Keep it for the next online/visible window.
+      }
+    }
+  } finally {
+    progressFlushBusy = false;
+  }
+}
+
+function mergeLocalProgress(book) {
+  if (!book || !book.id) return;
+  const local = readLocalProgress(book.id);
+  const serverTs = Math.max(0, Number(book.progressUpdatedAt) || 0) * 1000;
+  if (local && local.ts > serverTs + 1500) {
+    book.progress = {
+      chapter: local.chapter,
+      ratio: local.ratio,
+      ...(local.block !== undefined ? { block: local.block } : {}),
+      ...(local.anchor ? { anchor: local.anchor } : {}),
+    };
+    book.progressUpdatedAt = Math.floor(local.ts / 1000);
+    queuePendingProgress(book.id, local, local.ts);
+    setTimeout(() => flushPendingProgress().catch(() => {}), 0);
+    return;
+  }
+  if (book.progress) writeLocalProgress(book.id, book.progress, serverTs);
+}
+
 function saveProgressDebounced() {
   if (state.restoring) return;
   clearTimeout(saveTimer);
@@ -1682,8 +1850,12 @@ function saveProgressNow(useBeacon = false) {
   const summary = state.books.find((item) => item.id === state.book.id);
   if (summary) summary.progress = payload;
 
-  const url = `/api/book/${state.book.id}/progress`;
+  const bookId = state.book.id;
+  const now = Date.now();
+  writeLocalProgress(bookId, payload, now);
+  const url = `/api/book/${bookId}/progress`;
   if (useBeacon && navigator.sendBeacon) {
+    queuePendingProgress(bookId, payload, now);
     try {
       navigator.sendBeacon(url, new Blob([JSON.stringify(payload)], { type: 'application/json' }));
     } catch {
@@ -1691,11 +1863,9 @@ function saveProgressNow(useBeacon = false) {
     }
     return Promise.resolve();
   }
-  return fetch(url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  }).catch(() => {});
+  return sendProgress(bookId, payload, { localTs: now }).catch(() => {
+    queuePendingProgress(bookId, payload, now);
+  });
 }
 
 /* ------------------------------- search --------------------------------- */
@@ -3544,7 +3714,14 @@ function bindEvents() {
   // Save on leave / hide
   window.addEventListener('beforeunload', () => saveProgressNow(true));
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') saveProgressNow(true);
+    if (document.visibilityState === 'hidden') {
+      saveProgressNow(true);
+    } else {
+      flushPendingProgress().catch(() => {});
+    }
+  });
+  window.addEventListener('online', () => {
+    flushPendingProgress().catch(() => {});
   });
   window.addEventListener('resize', () => {
     hideSelectionToolbar();
@@ -3575,6 +3752,10 @@ function init() {
     setTimeout(populateVoices, 600);
   }
   refreshFonts().catch(() => {});
+  flushPendingProgress().catch(() => {});
+  setInterval(() => {
+    flushPendingProgress().catch(() => {});
+  }, 45000);
   route();
 }
 
