@@ -901,12 +901,17 @@ a { color: var(--accent); }
   z-index: 40;
   display: flex;
   flex-direction: column;
-  transition: transform .3s var(--ease);
+  visibility: hidden;
+  transition: transform .3s var(--ease), visibility 0s linear .3s;
   will-change: transform;
 }
 .drawer.left { left: 0; transform: translateX(-102%); }
 .drawer.right { right: 0; border-right: 0; border-left: 1px solid var(--line); transform: translateX(102%); }
-.drawer.open { transform: none; }
+.drawer.open {
+  transform: none;
+  visibility: visible;
+  transition: transform .3s var(--ease), visibility 0s;
+}
 
 .drawer-head {
   flex: none;
