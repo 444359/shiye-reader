@@ -1202,6 +1202,8 @@ function showShelf() {
   $('#lightbox').hidden = true;
   $('#shelfView').hidden = false;
   $('#readerView').hidden = true;
+  document.documentElement.classList.remove('reading');
+  document.body.classList.remove('reading');
   document.title = '拾页 · 阅读器';
   refreshLibrary();
 }
@@ -1209,6 +1211,8 @@ function showShelf() {
 function showReader() {
   $('#shelfView').hidden = true;
   $('#readerView').hidden = false;
+  document.documentElement.classList.add('reading');
+  document.body.classList.add('reading');
   showReaderChrome(true);
 }
 

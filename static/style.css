@@ -111,6 +111,18 @@ html, body {
   min-height: 100%;
 }
 
+html {
+  background-color: var(--bg);
+  scrollbar-color: var(--line) var(--bg);
+}
+
+html.reading,
+body.reading {
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg);
+}
+
 body {
   background-color: var(--bg);
   background-image:
@@ -714,8 +726,11 @@ a { color: var(--accent); }
   padding: 46px 24px 30px;
   scroll-behavior: smooth;
   outline: none;
+  background: var(--bg);
+  scrollbar-color: var(--line) var(--bg);
 }
 .scroll-area::-webkit-scrollbar { width: 10px; }
+.scroll-area::-webkit-scrollbar-track { background: var(--bg); }
 .scroll-area::-webkit-scrollbar-thumb {
   background: var(--line);
   border-radius: 10px;
@@ -1606,6 +1621,8 @@ kbd {
   .icon-btn { width: 34px; height: 34px; font-size: 16px; }
   .reader-title strong { font-size: 12.5px; }
   .scroll-area { padding: 28px 18px 20px; }
+  .reader-view .scroll-area { scrollbar-width: none; }
+  .reader-view .scroll-area::-webkit-scrollbar { width: 0; height: 0; display: none; }
   .prose { font-size: var(--reader-size); }
   .chapter-nav { margin-top: 36px; gap: 6px; }
   .chapter-nav .btn { padding: 8px 12px; font-size: 12px; }
