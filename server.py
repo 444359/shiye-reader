@@ -146,6 +146,7 @@ def _filename_from_disposition(disposition: str) -> str:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "ShiyeReader/1.0"
+    _response_cookie = ""
 
     # ---------- plumbing ----------
     def log_message(self, fmt, *args):
@@ -165,6 +166,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self._response_cookie:
+            self.send_header("Set-Cookie", self._response_cookie)
         if extra:
             for key, value in extra.items():
                 self.send_header(key, value)
@@ -245,16 +248,14 @@ class Handler(BaseHTTPRequestHandler):
         expected = getattr(server, "lan_token", "")
         token = query_token or self._cookie_token()
         if expected and token and hmac.compare_digest(token, expected):
-            if query_token and parsed.path in ("/", "/index.html"):
-                self.send_response(302)
-                self.send_header("Location", parsed.path or "/")
-                self.send_header(
-                    "Set-Cookie",
-                    f"shiye_token={expected}; Path=/; HttpOnly; SameSite=Lax",
+            if query_token:
+                # Keep the tokenized URL as the page URL (no redirect), and
+                # make the cookie persistent so an iOS Home Screen shortcut
+                # keeps working after the app is closed.
+                self._response_cookie = (
+                    f"shiye_token={urllib.parse.quote(expected)}; "
+                    "Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"
                 )
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return False
             return True
         self.close_connection = True
         self._send_bytes(
@@ -269,6 +270,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- routes ----------
     def do_GET(self):
+        self._response_cookie = ""
         if not self._check_access():
             return None
         parsed = urllib.parse.urlparse(self.path)
@@ -378,6 +380,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error("服务器内部错误，请查看控制台", 500)
 
     def do_POST(self):
+        self._response_cookie = ""
         if not self._check_access():
             return None
         parsed = urllib.parse.urlparse(self.path)
@@ -474,6 +477,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error("服务器内部错误，请查看控制台", 500)
 
     def do_PUT(self):
+        self._response_cookie = ""
         if not self._check_access():
             return None
         path = urllib.parse.urlparse(self.path).path
@@ -514,6 +518,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error("服务器内部错误，请查看控制台", 500)
 
     def do_DELETE(self):
+        self._response_cookie = ""
         if not self._check_access():
             return None
         path = urllib.parse.urlparse(self.path).path
