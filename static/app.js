@@ -1769,7 +1769,6 @@ async function sendProgress(bookId, payload, options = {}) {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      keepalive: true,
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(`进度保存失败（${res.status}）`);
