@@ -903,6 +903,14 @@
 
   /* -------------------------------- LAN --------------------------------- */
 
+  function lanLabel(url) {
+    if (/\/\/100\./.test(url)) return 'Tailscale · 在外面用';
+    if (/\/\/(?:192\.168|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(url)) {
+      return '同一 Wi-Fi · 在家用';
+    }
+    return '其他 VPN / 网络';
+  }
+
   function renderLanInfo(data) {
     const box = $('#lanInfo');
     const copyButton = $('#copyLanBtn');
@@ -918,18 +926,25 @@
       return;
     }
     F.lanUrls = data.urls || [];
-    const hint = el('p', '', '手机打开下面任意一条；在外面用 100.x（Tailscale）那条：');
+    const hint = el('p', '', '已开启。按手机所在网络选择对应链接：');
     box.append(hint);
     F.lanUrls.forEach((url) => {
+      const group = el('div', 'lan-link-group');
+      group.append(el('span', 'lan-link-label', lanLabel(url)));
       const link = document.createElement('a');
       link.href = url;
       link.target = '_blank';
       link.rel = 'noopener';
       link.textContent = url;
-      box.append(link);
-      box.append(document.createElement('br'));
+      group.append(link);
+      box.append(group);
     });
-    if (copyButton) copyButton.hidden = !F.lanUrls.length;
+    if (copyButton) {
+      copyButton.hidden = !F.lanUrls.length;
+      copyButton.textContent = F.lanUrls.some((url) => /\/\/100\./.test(url))
+        ? '复制 Tailscale 链接'
+        : '复制手机链接';
+    }
   }
 
   async function loadLanInfo() {
