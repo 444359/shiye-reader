@@ -75,6 +75,7 @@ let saveTimer = null;
 const PROGRESS_LOCAL_PREFIX = 'shiye.progress.';
 const PROGRESS_PENDING_KEY = 'shiye.progressPending';
 let progressFlushBusy = false;
+let progressOfflineNotified = false;
 let initialRoute = true;
 let progressRaf = 0;
 let toastTimer = null;
@@ -1804,6 +1805,7 @@ async function flushPendingProgress() {
           updatedAt: payload.ts,
           localTs: payload.ts,
         });
+        progressOfflineNotified = false;
       } catch {
         // Keep it for the next online/visible window.
       }
@@ -1865,6 +1867,10 @@ function saveProgressNow(useBeacon = false) {
   }
   return sendProgress(bookId, payload, { localTs: now }).catch(() => {
     queuePendingProgress(bookId, payload, now);
+    if (!progressOfflineNotified) {
+      progressOfflineNotified = true;
+      showToast('网络不稳定，进度已暂存在本机，联网后会自动补传');
+    }
   });
 }
 
