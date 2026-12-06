@@ -908,7 +908,17 @@
     if (/\/\/(?:192\.168|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(url)) {
       return '同一 Wi-Fi · 在家用';
     }
-    return '其他 VPN / 网络';
+    if (/\/\/26\./.test(url)) return 'Radmin VPN · 其他网络';
+    return '其他网络';
+  }
+
+  async function copyText(value) {
+    try {
+      await navigator.clipboard.writeText(value);
+      showToast('链接已复制');
+    } catch {
+      showToast('复制失败，请手动选中链接');
+    }
   }
 
   function renderLanInfo(data) {
@@ -930,7 +940,13 @@
     box.append(hint);
     F.lanUrls.forEach((url) => {
       const group = el('div', 'lan-link-group');
-      group.append(el('span', 'lan-link-label', lanLabel(url)));
+      const head = el('div', 'lan-link-head');
+      head.append(el('span', 'lan-link-label', lanLabel(url)));
+      const copy = el('button', 'lan-copy-one', '复制');
+      copy.type = 'button';
+      copy.addEventListener('click', () => copyText(url));
+      head.append(copy);
+      group.append(head);
       const link = document.createElement('a');
       link.href = url;
       link.target = '_blank';
@@ -984,12 +1000,7 @@
   async function copyLanUrl() {
     if (!F.lanUrls.length) return;
     const remote = F.lanUrls.find((url) => /\/\/100\./.test(url)) || F.lanUrls[0];
-    try {
-      await navigator.clipboard.writeText(remote);
-      showToast('手机链接已复制');
-    } catch {
-      showToast('复制失败，请手动选中链接');
-    }
+    await copyText(remote);
   }
 
   /* ------------------------------- events ------------------------------- */
