@@ -48,7 +48,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.3.1"
+VERSION = "2.4.0"
 logger = logging.getLogger("shiye.server")
 
 MIME = {

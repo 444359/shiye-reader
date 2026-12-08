@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " ShiyeAndroid/2.3");
+        settings.setUserAgentString(settings.getUserAgentString() + " ShiyeAndroid/2.4");
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
@@ -404,7 +404,7 @@ public class MainActivity extends Activity {
         footLp.topMargin = dp(26);
         panel.addView(footNote, footLp);
 
-        TextView version = textView("拾页 2.3.0 · 离线优先", 11, Color.rgb(151, 137, 120),
+        TextView version = textView("拾页 2.4.0 · 离线优先", 11, Color.rgb(151, 137, 120),
                 Typeface.NORMAL);
         LinearLayout.LayoutParams versionLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,

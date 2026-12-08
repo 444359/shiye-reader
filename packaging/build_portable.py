@@ -1,4 +1,4 @@
-"""Build a beginner-friendly portable ZIP with an embedded Python runtime.
+﻿"""Build a beginner-friendly portable ZIP with an embedded Python runtime.
 
 Run: python packaging/build_portable.py
 Output: dist/拾页-便携版.zip
@@ -119,7 +119,7 @@ def compile_launchers() -> None:
 
 
 def write_readme() -> None:
-    text = r"""拾页 · 免安装便携版 v2.3.1
+    text = r"""拾页 · 免安装便携版 v2.4.0
 ==========================
 
 一、怎么开始
@@ -216,3 +216,4 @@ if __name__ == "__main__":
     except Exception as exc:
         print("BUILD FAILED:", exc, file=sys.stderr)
         raise SystemExit(1)
+
