@@ -124,6 +124,7 @@
         <span>拾页 · 本地阅读器</span>
         <span class="foot-mid">所有内容只保存在这台电脑上</span>
         <span class="foot-links">
+          <button class="foot-link" id="backupBtn" type="button">备份与恢复</button>
           <button class="foot-link" id="diagnosticsBtn" type="button">诊断</button>
           <button class="foot-link" id="quitBtn" type="button">退出阅读器</button>
         </span>
@@ -453,6 +454,22 @@
     </div>
   </div>
 
+  <div id="backupModal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>备份与恢复</h3>
+        <button class="icon-btn modal-close" type="button" data-close="backupModal" aria-label="关闭">×</button>
+      </div>
+      <p class="lan-modal-hint">完整备份包含书、图片、摘录、字体和阅读进度。恢复会覆盖当前书架，但不会修改手机访问令牌和开关。</p>
+      <div class="backup-actions">
+        <button class="btn primary" id="downloadBackupBtn" type="button">下载完整备份</button>
+        <button class="btn ghost" id="restoreBackupBtn" type="button">从备份恢复</button>
+        <input type="file" id="restoreBackupFile" accept=".zip,application/zip" hidden>
+      </div>
+      <div class="lan-info" id="backupStatus"></div>
+    </div>
+  </div>
+
   <div id="lanModal" class="modal" hidden>
     <div class="modal-card lan-modal-card">
       <div class="modal-head">
@@ -525,6 +542,10 @@
   </div>
 
   <div id="toast" class="toast" hidden role="status"></div>
+  <div id="undoBar" class="undo-bar" hidden role="status">
+    <span id="undoText"></span>
+    <button id="undoBtn" type="button">撤销</button>
+  </div>
   <div id="quitOverlay" class="quit-overlay" hidden>
     <div class="quit-card">
       <div class="quit-mark" aria-hidden="true">✓</div>

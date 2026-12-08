@@ -31,6 +31,7 @@ def start(data_dir: str, static_dir: str) -> bool:
 
         logutil.setup()
         store.ensure_dirs()
+        store.purge_trash()
 
         # Android may kill and restart the process while old sockets linger in
         # TIME_WAIT; allow rebinding the fixed loopback port.

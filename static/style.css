@@ -1292,6 +1292,32 @@ kbd {
   text-align: center;
 }
 
+.undo-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 30px;
+  transform: translateX(-50%);
+  z-index: 110;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 14px 10px 18px;
+  border-radius: 12px;
+  background: #262a31;
+  color: #fff;
+  font-size: 13px;
+  box-shadow: 0 16px 40px -14px rgba(0, 0, 0, .5);
+}
+.undo-bar button {
+  border: 0;
+  background: transparent;
+  color: #f0c9a8;
+  font-weight: 700;
+  font-size: 13px;
+  padding: 2px 4px;
+}
+
 /* ------------------------- v2: 拾页本 / 氛围 / 足迹 ---------------------- */
 
 .head-actions { display: flex; align-items: center; gap: 10px; }
@@ -1300,6 +1326,7 @@ kbd {
 .shelf-lan-entry svg { width: 15px; height: 15px; flex: none; }
 .lan-modal-card { max-width: 460px; }
 .lan-modal-hint { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.backup-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
 .count-pill {
   display: inline-block;
   min-width: 18px;

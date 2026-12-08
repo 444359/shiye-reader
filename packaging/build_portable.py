@@ -41,6 +41,7 @@ APP_FILES = [
     "fonts.py",
     "assets_local.py",
     "bookbuild.py",
+    "backup.py",
 ]
 
 

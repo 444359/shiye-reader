@@ -14,6 +14,7 @@ import mimetypes
 import os
 import platform
 import posixpath
+import queue
 import re
 import secrets
 import socket
@@ -26,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import assets_local
+import backup
 import book_import
 import bookbuild
 import epub_import
@@ -277,6 +279,8 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
         try:
+            if path == "/api/events":
+                return self._events()
             if path == "/api/library":
                 return self._json({"books": store.list_books()})
             if path == "/api/health":
@@ -299,6 +303,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._lan_info()
             if path == "/api/fonts":
                 return self._json({"fonts": fonts.list_fonts()})
+            if path == "/api/backup":
+                bundle = backup.create_backup()
+                stamp = time.strftime("%Y%m%d-%H%M")
+                return self._send_bytes(
+                    bundle,
+                    "application/zip",
+                    extra={
+                        "Content-Disposition": (
+                            f'attachment; filename="shiye-backup-{stamp}.zip"'
+                        )
+                    },
+                )
             if path == "/api/sync/manifest":
                 return self._json(syncmod.manifest(VERSION))
 
@@ -410,6 +426,27 @@ class Handler(BaseHTTPRequestHandler):
                 if data is None:
                     return None
                 return self._set_lan(data)
+            match = re.fullmatch(
+                r"/api/trash/([0-9]{14}-[0-9a-f]{6}-\d+)/restore", path
+            )
+            if match:
+                restored = store.restore_trash(match.group(1))
+                if not restored:
+                    return self._error("无法恢复这本书", 404)
+                self.server.broadcast("library", {})
+                return self._json({"ok": True, "book": restored})
+            if path == "/api/restore":
+                if not self._client_is_local():
+                    return self._error("只有本机可以恢复书架备份", 403)
+                data = self._read_body(backup.MAX_BACKUP_BYTES)
+                if data is None:
+                    return None
+                try:
+                    result = backup.restore_backup(data)
+                except ValueError as exc:
+                    return self._error(str(exc), 422)
+                self.server.broadcast("library", {})
+                return self._json(result)
             if path == "/api/sync/import":
                 data = self._read_body(syncmod.MAX_BUNDLE_BYTES)
                 if data is None:
@@ -499,6 +536,7 @@ class Handler(BaseHTTPRequestHandler):
                 summary = store.set_category(match.group(1), category)
                 if not summary:
                     return self._error("书不存在", 404)
+                self.server.broadcast("library", {})
                 return self._json({"ok": True, "category": summary.get("category", "")})
             match = re.fullmatch(
                 r"/api/book/([0-9]{14}-[0-9a-f]{6})/progress", path
@@ -537,8 +575,11 @@ class Handler(BaseHTTPRequestHandler):
             )
             if not match:
                 return self._error("接口不存在", 404)
-            ok = store.delete_book(match.group(1))
-            return self._json({"ok": ok})
+            trashed = store.trash_book(match.group(1))
+            if not trashed:
+                return self._error("书不存在", 404)
+            self.server.broadcast("library", {})
+            return self._json({"ok": True, **trashed})
         except (BrokenPipeError, ConnectionResetError):
             return None
         except Exception:
@@ -641,6 +682,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
             except ValueError as exc:
                 return self._error(str(exc), 422)
+            if result.get("applied"):
+                self.server.broadcast("progress", {"bookId": book_id})
             return self._json(
                 {
                     "ok": True,
@@ -658,6 +701,7 @@ class Handler(BaseHTTPRequestHandler):
         )
         if not summary:
             return self._error("书不存在", 404)
+        self.server.broadcast("progress", {"bookId": book_id})
         return self._json(
             {
                 "ok": True,
@@ -684,6 +728,7 @@ class Handler(BaseHTTPRequestHandler):
             logger.info("duplicate import skipped: %s", identity)
             return self._json(self._duplicate_payload(duplicate))
         logger.info("book imported: %s (%s chapters)", book.get("title"), len(book.get("chapters") or []))
+        self.server.broadcast("library", {})
         return self._json(
             {
                 "id": book["id"],
@@ -773,6 +818,36 @@ class Handler(BaseHTTPRequestHandler):
                 "log": logutil.tail(160),
             }
         )
+
+    def _events(self):
+        server = self.server
+        stream = queue.Queue(maxsize=64)
+        with server.clients_lock:
+            server.clients.add(stream)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        try:
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    data = stream.get(timeout=20)
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    continue
+                self.wfile.write(data)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            with server.clients_lock:
+                server.clients.discard(stream)
+            self.close_connection = True
 
     def _lan_info(self):
         server = self.server
@@ -984,6 +1059,24 @@ class ReaderServer(ThreadingHTTPServer):
     lan_mode = False
     lan_token = ""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.clients: set[queue.Queue] = set()
+        self.clients_lock = threading.Lock()
+
+    def broadcast(self, event: str, payload: dict) -> None:
+        data = (
+            f"event: {event}\n"
+            f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        ).encode("utf-8")
+        with self.clients_lock:
+            streams = list(self.clients)
+        for stream in streams:
+            try:
+                stream.put_nowait(data)
+            except queue.Full:
+                pass
+
 
 def local_ip_addresses() -> list[str]:
     ips: set[str] = set()
@@ -1075,6 +1168,7 @@ def main() -> None:
 
     logutil.setup()
     store.ensure_dirs()
+    store.purge_trash()
     if not STATIC_DIR.is_dir():
         print("static folder is missing:", STATIC_DIR)
         raise SystemExit(1)

@@ -79,8 +79,10 @@ let progressOfflineNotified = false;
 let initialRoute = true;
 let shelfLiveBusy = false;
 let shelfSignature = '';
+let libraryEvents = null;
 let progressRaf = 0;
 let toastTimer = null;
+let undoTimer = null;
 let restoreTimer = null;
 let dragDepth = 0;
 let bookPressTimer = null;
@@ -178,6 +180,30 @@ function showToast(message, duration = 2600) {
   toastTimer = setTimeout(() => {
     toast.hidden = true;
   }, duration);
+}
+
+function hideUndo() {
+  clearTimeout(undoTimer);
+  const bar = $('#undoBar');
+  if (bar) bar.hidden = true;
+}
+
+function showUndo(message, action) {
+  const bar = $('#undoBar');
+  if (!bar) return;
+  $('#undoText').textContent = message;
+  const button = $('#undoBtn');
+  button.onclick = async () => {
+    hideUndo();
+    try {
+      await action();
+    } catch (error) {
+      showToast(error.message);
+    }
+  };
+  bar.hidden = false;
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(hideUndo, 10000);
 }
 
 async function api(path, options = {}) {
@@ -1150,8 +1176,8 @@ async function confirmDeleteBooks(books) {
   const one = list.length === 1;
   const title = one ? `删除《${list[0].title || '这本书'}》？` : `删除这 ${list.length} 本书？`;
   const message = one
-    ? '书、图片、摘录和进度会一起删除，无法恢复。'
-    : `已选 ${list.length} 本书，书、图片、摘录和进度会一起删除，无法恢复。`;
+    ? '书、图片、摘录和进度会一起从书架移除；10 秒内可以撤销。'
+    : `已选 ${list.length} 本书，书、图片、摘录和进度会一起移除；10 秒内可以撤销。`;
   closeBookMenu();
   const ok = await showConfirm({ title, message, okText: '删除' });
   if (!ok) return;
@@ -1161,28 +1187,46 @@ async function confirmDeleteBooks(books) {
 async function deleteBooks(books) {
   const list = (books || []).filter(Boolean);
   if (!list.length) return;
-  const ids = new Set(list.map((book) => book.id));
-  try {
-    for (const book of list) {
-      await api(`/api/book/${book.id}`, { method: 'DELETE' });
+  const trashed = [];
+  let failed = 0;
+  for (const book of list) {
+    try {
+      const result = await api(`/api/book/${book.id}`, { method: 'DELETE' });
+      if (result && result.trashId) trashed.push(result);
+      else failed += 1;
+    } catch {
+      failed += 1;
     }
-    state.books = state.books.filter((book) => !ids.has(book.id));
-    state.selectedBooks.forEach((id) => {
-      if (ids.has(id)) state.selectedBooks.delete(id);
-    });
-    if (state.book && ids.has(state.book.id)) state.book = null;
-    if (state.bookMenuBook && ids.has(state.bookMenuBook.id)) closeBookMenu();
-    if (state.books.length === 0) {
-      state.shelfSelectMode = false;
-      state.selectedBooks = new Set();
-    }
-    renderShelf();
-    window.ShiyeFeatures?.onShelf?.();
-    showToast(list.length > 1 ? `已删除 ${list.length} 本书` : '已从书架移除');
-  } catch (error) {
-    showToast(error.message);
-    await refreshLibrary();
   }
+  if (!trashed.length) {
+    showToast('删除失败，请稍后重试');
+    await refreshLibrary();
+    return;
+  }
+  const ids = new Set(trashed.map((item) => item.bookId));
+  state.books = state.books.filter((book) => !ids.has(book.id));
+  state.selectedBooks.forEach((id) => {
+    if (ids.has(id)) state.selectedBooks.delete(id);
+  });
+  if (state.book && ids.has(state.book.id)) state.book = null;
+  if (state.bookMenuBook && ids.has(state.bookMenuBook.id)) closeBookMenu();
+  if (state.books.length === 0) {
+    state.shelfSelectMode = false;
+    state.selectedBooks = new Set();
+  }
+  renderShelf();
+  window.ShiyeFeatures?.onShelf?.();
+  const message = trashed.length > 1
+    ? `已移除 ${trashed.length} 本书`
+    : `已移除《${trashed[0].title || '这本书'}》`;
+  showUndo(message, async () => {
+    for (const item of trashed) {
+      await api(`/api/trash/${item.trashId}/restore`, { method: 'POST' });
+    }
+    await refreshLibrary();
+    showToast('已撤销删除');
+  });
+  if (failed) showToast(`${failed} 本书删除失败`);
 }
 
 async function refreshLibrary() {
@@ -1225,6 +1269,20 @@ function canLiveRefreshShelf() {
     return false;
   }
   return true;
+}
+
+function connectLibraryEvents() {
+  if (libraryEvents || typeof EventSource === 'undefined') return;
+  try {
+    libraryEvents = new EventSource('/api/events');
+    const onChange = () => {
+      refreshShelfLive().catch(() => {});
+    };
+    libraryEvents.addEventListener('progress', onChange);
+    libraryEvents.addEventListener('library', onChange);
+  } catch {
+    libraryEvents = null;
+  }
 }
 
 async function refreshShelfLive() {
@@ -3818,6 +3876,7 @@ function init() {
     setTimeout(populateVoices, 600);
   }
   refreshFonts().catch(() => {});
+  connectLibraryEvents();
   flushPendingProgress().catch(() => {});
   setInterval(() => {
     flushPendingProgress().catch(() => {});

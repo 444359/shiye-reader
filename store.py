@@ -182,6 +182,78 @@ def update_progress(
     return _summary(book)
 
 
+TRASH_DIR = DATA_DIR / "trash"
+
+
+def trash_book(book_id: str) -> dict | None:
+    """Move a book to data/trash so the shelf can offer an undo."""
+    book = get_book(book_id)
+    if not book:
+        return None
+    try:
+        bdir = book_dir(book_id)
+    except ValueError:
+        return None
+    if not bdir.is_dir():
+        return None
+    TRASH_DIR.mkdir(parents=True, exist_ok=True)
+    trash_id = f"{book_id}-{int(time.time())}"
+    target = TRASH_DIR / trash_id
+    with _lock:
+        _TEXT_CACHE.pop(book_id, None)
+        items = [x for x in load_index() if x.get("id") != book_id]
+        save_index(items)
+        try:
+            shutil.move(str(bdir), str(target))
+        except OSError:
+            # Put the index back if the move failed.
+            items = load_index()
+            items.insert(0, _summary(book))
+            save_index(items)
+            return None
+    return {
+        "trashId": trash_id,
+        "bookId": book_id,
+        "title": book.get("title") or "未命名",
+    }
+
+
+def restore_trash(trash_id: str) -> dict | None:
+    if not re.fullmatch(r"[0-9]{14}-[0-9a-f]{6}-\d+", trash_id or ""):
+        return None
+    source = TRASH_DIR / trash_id
+    if not source.is_dir():
+        return None
+    book = read_json(source / "book.json", None)
+    if not isinstance(book, dict) or not book.get("id"):
+        return None
+    book_id = str(book["id"])
+    try:
+        target = book_dir(book_id)
+    except ValueError:
+        return None
+    if target.exists():
+        return None
+    try:
+        shutil.move(str(source), str(target))
+    except OSError:
+        return None
+    save_book(book)
+    invalidate_text_cache(book_id)
+    return _summary(book)
+
+
+def purge_trash(max_age_days: int = 30) -> None:
+    TRASH_DIR.mkdir(parents=True, exist_ok=True)
+    cutoff = time.time() - max_age_days * 86400
+    for item in TRASH_DIR.iterdir():
+        try:
+            if item.is_dir() and item.stat().st_mtime < cutoff:
+                shutil.rmtree(item, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def delete_book(book_id: str) -> bool:
     try:
         bdir = book_dir(book_id)
@@ -222,6 +294,11 @@ def read_chapter_text(book: dict, index: int) -> str:
 def invalidate_text_cache(book_id: str) -> None:
     with _lock:
         _TEXT_CACHE.pop(book_id, None)
+
+
+def clear_text_cache() -> None:
+    with _lock:
+        _TEXT_CACHE.clear()
 
 
 def chapter_texts(book: dict) -> list[str]:

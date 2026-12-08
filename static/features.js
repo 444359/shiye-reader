@@ -1044,10 +1044,74 @@
     loadLanInfo();
   }
 
+  function openBackupModal() {
+    const modal = $('#backupModal');
+    if (!modal) return;
+    modal.hidden = false;
+    const status = $('#backupStatus');
+    if (status) status.textContent = '';
+  }
+
+  function downloadBackup() {
+    const status = $('#backupStatus');
+    if (status) status.textContent = '正在准备完整备份，文件较大时请稍等…';
+    const link = document.createElement('a');
+    link.href = '/api/backup';
+    link.download = '';
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  async function restoreBackupFile(file) {
+    if (!file) return;
+    const status = $('#backupStatus');
+    const ok = await showConfirm({
+      title: '恢复这个备份？',
+      message: '当前书架、图片、摘录和进度会被备份中的内容覆盖。恢复期间请不要关闭阅读器。',
+      okText: '覆盖恢复',
+    });
+    if (!ok) return;
+    if (status) status.textContent = '正在上传并恢复，请稍等…';
+    try {
+      const res = await fetch('/api/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: file,
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok) {
+        throw new Error((data && data.error) || `恢复失败（${res.status}）`);
+      }
+      if (status) {
+        status.textContent = `恢复完成：${data.books || 0} 本书。正在刷新…`;
+      }
+      setTimeout(() => location.reload(), 900);
+    } catch (error) {
+      if (status) status.textContent = `恢复失败：${error.message}`;
+      showToast(error.message);
+    }
+  }
+
   /* ------------------------------- events ------------------------------- */
 
   function bind() {
     $('#shelfLanBtn')?.addEventListener('click', openLanModal);
+    $('#backupBtn')?.addEventListener('click', openBackupModal);
+    $('#downloadBackupBtn')?.addEventListener('click', downloadBackup);
+    $('#restoreBackupBtn')?.addEventListener('click', () => {
+      $('#restoreBackupFile')?.click();
+    });
+    $('#restoreBackupFile')?.addEventListener('change', (event) => {
+      const file = event.target.files && event.target.files[0];
+      event.target.value = '';
+      restoreBackupFile(file);
+    });
     $('#notebookBtn').addEventListener('click', openNotebook);
     $('#notebookSeg').addEventListener('click', (event) => {
       const button = event.target.closest('button[data-scope]');
