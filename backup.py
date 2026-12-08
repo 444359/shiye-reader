@@ -22,7 +22,7 @@ MAX_BACKUP_BYTES = 512 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024
 MAX_MEMBERS = 30000
 
-_TOP_FILES = {"backup.json", "library.json", "stats.json"}
+_TOP_FILES = {"backup.json", "library.json", "stats.json", "inbox.json"}
 
 
 def create_backup() -> bytes:
@@ -42,7 +42,7 @@ def create_backup() -> bytes:
                 indent=2,
             ),
         )
-        for name in ("library.json", "stats.json"):
+        for name in ("library.json", "stats.json", "inbox.json"):
             path = store.DATA_DIR / name
             if path.is_file():
                 zf.write(path, name)
@@ -149,6 +149,19 @@ def restore_backup(data: bytes) -> dict:
         books = _validate_library(
             _read_member(zf, members["library.json"], budget), members
         )
+        if "inbox.json" in members:
+            try:
+                inbox_data = json.loads(
+                    _read_member(zf, members["inbox.json"], budget).decode("utf-8")
+                )
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise ValueError("稍后读数据损坏") from exc
+            if (
+                not isinstance(inbox_data, dict)
+                or not isinstance(inbox_data.get("items", []), list)
+                or not isinstance(inbox_data.get("feeds", []), list)
+            ):
+                raise ValueError("稍后读数据格式不正确")
 
         staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=store.DATA_DIR))
         old = Path(tempfile.mkdtemp(prefix=".restore-old-", dir=store.DATA_DIR))
@@ -176,12 +189,15 @@ def restore_backup(data: bytes) -> dict:
                 json.dumps(books, ensure_ascii=False, indent=2), encoding="utf-8"
             )
 
-            for name in ("books", "fonts", "library.json", "stats.json"):
+            replace_names = ["books", "fonts", "library.json", "stats.json"]
+            if "inbox.json" in members:
+                replace_names.append("inbox.json")
+            for name in replace_names:
                 current = store.DATA_DIR / name
                 if current.exists():
                     shutil.move(str(current), str(old / name))
                     moved_old.append(name)
-            for name in ("books", "fonts", "library.json", "stats.json"):
+            for name in replace_names:
                 source = staging / name
                 if source.exists():
                     shutil.move(str(source), str(store.DATA_DIR / name))

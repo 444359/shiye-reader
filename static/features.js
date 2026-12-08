@@ -7,7 +7,7 @@
 (() => {
   const S = window.Shiye;
   if (!S) return;
-  const { state, api, $, $$, el, showToast } = S;
+  const { state, api, $, $$, el, showToast, showConfirm } = S;
 
   const HIGHLIGHT_COLORS = ['yellow', 'green', 'blue', 'pink'];
   const QUOTE_THEMES = {
@@ -46,6 +46,15 @@
     sleepTimer: null,
     stats: null,
     statsDirty: false,
+    goal: (() => {
+      try {
+        const value = parseInt(localStorage.getItem('shiye.goal') || '0', 10);
+        return [0, 15, 30, 60].includes(value) ? value : 0;
+      } catch {
+        return 0;
+      }
+    })(),
+    inbox: { items: [], feeds: [], tab: 'later', entriesFeedId: '', entries: [], entriesTitle: '' },
     lanUrls: [],
     notebookToken: 0,
     annotationToken: 0,
@@ -586,6 +595,40 @@
     return minutes > 0 ? String(minutes) : '<1';
   }
 
+  function renderGoal(stats) {
+    const line = $('#goalLine');
+    const fill = $('#goalFill');
+    const label = $('#goalLabel');
+    if (!line || !fill || !label) return;
+    if (!F.goal) {
+      line.hidden = true;
+      return;
+    }
+    line.hidden = false;
+    const today = stats.todaySeconds || 0;
+    const ratio = Math.min(1, today / (F.goal * 60));
+    fill.style.width = `${Math.round(ratio * 100)}%`;
+    const done = today >= F.goal * 60;
+    line.classList.toggle('done', done);
+    label.textContent = done
+      ? `今日目标完成 · ${minutesText(today)} / ${F.goal} 分钟`
+      : `今日 ${minutesText(today)} / ${F.goal} 分钟`;
+  }
+
+  function setGoal(minutes) {
+    F.goal = [0, 15, 30, 60].includes(minutes) ? minutes : 0;
+    try {
+      localStorage.setItem('shiye.goal', String(F.goal));
+    } catch {
+      /* ignore */
+    }
+    $$('#goalSeg button').forEach((button) => {
+      button.classList.toggle('active', Number(button.dataset.goal) === F.goal);
+    });
+    if (F.stats) renderStats();
+    showToast(F.goal ? `每日目标：${F.goal} 分钟` : '已取消每日目标', 1500);
+  }
+
   async function loadStats() {
     try {
       F.stats = await api('/api/stats');
@@ -610,15 +653,19 @@
     $('#statWeek').textContent = minutesText(stats.weekSeconds);
     const bars = $('#statBars');
     while (bars.firstChild) bars.removeChild(bars.firstChild);
-    const days = stats.days || [];
+    const days = stats.month || stats.days || [];
     const max = Math.max(1, ...days.map((day) => day.seconds || 0));
-    days.forEach((day, index) => {
-      const bar = document.createElement('span');
-      bar.style.height = `${Math.max(2, Math.round(((day.seconds || 0) / max) * 30))}px`;
-      if (index === days.length - 1) bar.classList.add('today');
-      bar.title = `${day.date} · ${minutesText(day.seconds)} 分钟`;
-      bars.append(bar);
+    const today = new Date();
+    const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    days.forEach((day) => {
+      const cell = document.createElement('span');
+      const level = Math.max(0, Math.min(1, (day.seconds || 0) / max));
+      cell.style.setProperty('--level', level.toFixed(3));
+      cell.classList.toggle('today', day.date === todayKey);
+      cell.title = `${day.date} · ${minutesText(day.seconds)} 分钟`;
+      bars.append(cell);
     });
+    renderGoal(stats);
     const hours = Math.floor((stats.totalSeconds || 0) / 3600);
     $('#statNote').textContent = `累计 ${hours} 小时 · ${stats.bookCount} 本书 · ${stats.annotationCount || 0} 条摘录`;
     const count = $('#notebookCount');
@@ -912,10 +959,10 @@
     return '其他网络';
   }
 
-  async function copyText(value) {
+  async function copyText(value, message = '链接已复制') {
     try {
       await navigator.clipboard.writeText(value);
-      showToast('链接已复制');
+      showToast(message);
     } catch {
       showToast('复制失败，请手动选中链接');
     }
@@ -1098,10 +1145,360 @@
     }
   }
 
+  /* --------------------------- inbox / feeds ----------------------------- */
+
+  function hostOf(url) {
+    try {
+      return new URL(url).hostname.replace(/^www\./, '');
+    } catch {
+      return url || '';
+    }
+  }
+
+  function shortDate(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  }
+
+  function updateInboxBadge() {
+    const node = $('#inboxCount');
+    if (!node) return;
+    const count = F.inbox.items.length;
+    node.textContent = count ? String(count) : '';
+    node.hidden = !count;
+  }
+
+  async function loadInbox() {
+    try {
+      const data = await api('/api/inbox');
+      F.inbox.items = Array.isArray(data.items) ? data.items : [];
+      F.inbox.feeds = Array.isArray(data.feeds) ? data.feeds : [];
+      updateInboxBadge();
+      if (!$('#inboxModal').hidden) renderInbox();
+    } catch (error) {
+      if (!$('#inboxModal').hidden) showToast(error.message);
+    }
+  }
+
+  function renderInbox() {
+    $$('#inboxTabs button').forEach((button) => {
+      button.classList.toggle('active', button.dataset.inboxTab === F.inbox.tab);
+    });
+    $('#inboxLaterPane').hidden = F.inbox.tab !== 'later';
+    $('#inboxFeedsPane').hidden = F.inbox.tab !== 'feeds';
+    renderLaterList();
+    renderFeedList();
+    renderFeedEntries();
+  }
+
+  function renderLaterList() {
+    const list = $('#laterList');
+    clearNode(list);
+    if (!F.inbox.items.length) {
+      list.append(el('p', 'inbox-empty', '还没有稍后读。把网址粘到上面，或用浏览器书签收进来。'));
+      return;
+    }
+    F.inbox.items.forEach((item) => {
+      const row = el('div', 'inbox-item');
+      const main = el('div', 'inbox-item-main');
+      main.append(el('strong', '', item.title || hostOf(item.url)));
+      main.append(el('span', 'inbox-url', item.url));
+      if (item.note) main.append(el('span', 'inbox-note', item.note));
+      const meta = el('span', 'inbox-meta', `加入于 ${shortDate(item.addedAt) || '刚刚'}`);
+      main.append(meta);
+      const actions = el('div', 'inbox-item-actions');
+      const importBtn = el('button', 'btn primary', '收进书架');
+      importBtn.type = 'button';
+      importBtn.addEventListener('click', () => importInboxItem(item, importBtn));
+      const del = el('button', 'btn ghost', '删除');
+      del.type = 'button';
+      del.addEventListener('click', () => removeInboxItem(item));
+      actions.append(importBtn, del);
+      row.append(main, actions);
+      list.append(row);
+    });
+  }
+
+  function renderFeedList() {
+    const list = $('#feedList');
+    clearNode(list);
+    if (!F.inbox.feeds.length) {
+      list.append(el('p', 'inbox-empty', '还没有订阅。填一个 RSS / Atom 地址试试。'));
+      return;
+    }
+    F.inbox.feeds.forEach((feed) => {
+      const row = el('div', 'inbox-item feed-item');
+      const main = el('div', 'inbox-item-main');
+      main.append(el('strong', '', feed.title || hostOf(feed.url)));
+      main.append(el('span', 'inbox-url', feed.url));
+      if (feed.lastError) {
+        main.append(el('span', 'inbox-error', feed.lastError));
+      } else {
+        main.append(
+          el('span', 'inbox-meta', feed.lastFetched ? `上次检查 ${shortDate(feed.lastFetched)}` : '还没检查过')
+        );
+      }
+      const actions = el('div', 'inbox-item-actions');
+      const open = el('button', 'btn primary', feed.id === F.inbox.entriesFeedId ? '收起更新' : '查看更新');
+      open.type = 'button';
+      open.addEventListener('click', () => {
+        if (feed.id === F.inbox.entriesFeedId) {
+          F.inbox.entriesFeedId = '';
+          F.inbox.entries = [];
+          renderInbox();
+        } else {
+          refreshFeed(feed, open);
+        }
+      });
+      const del = el('button', 'btn ghost', '退订');
+      del.type = 'button';
+      del.addEventListener('click', () => removeFeed(feed));
+      actions.append(open, del);
+      row.append(main, actions);
+      list.append(row);
+    });
+  }
+
+  function renderFeedEntries() {
+    const box = $('#feedEntries');
+    clearNode(box);
+    if (!F.inbox.entriesFeedId || !F.inbox.entries.length) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.append(el('h4', '', `${F.inbox.entriesTitle || '订阅'} · 最新文章`));
+    F.inbox.entries.forEach((entry) => {
+      const row = el('div', 'feed-entry');
+      const main = el('div', 'feed-entry-main');
+      main.append(el('strong', '', entry.title || '无标题'));
+      if (entry.summary) main.append(el('p', '', entry.summary));
+      const meta = [entry.published, hostOf(entry.url)].filter(Boolean).join(' · ');
+      if (meta) main.append(el('span', 'inbox-meta', meta));
+      const actions = el('div', 'inbox-item-actions');
+      const importBtn = el('button', 'btn primary', '收进书架');
+      importBtn.type = 'button';
+      importBtn.addEventListener('click', () => importFeedEntry(entry, importBtn));
+      const link = el('a', 'btn ghost', '打开原文');
+      link.href = entry.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      actions.append(importBtn, link);
+      row.append(main, actions);
+      box.append(row);
+    });
+  }
+
+  async function importInboxItem(item, button) {
+    if (button.disabled) return;
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = '抓取中…';
+    try {
+      const book = await api(`/api/inbox/${item.id}/import`, { method: 'POST' });
+      F.inbox.items = F.inbox.items.filter((entry) => entry.id !== item.id);
+      updateInboxBadge();
+      renderInbox();
+      S.refreshLibrary();
+      S.openBook(book.id);
+      S.closeModal('inboxModal');
+      showToast(book.duplicate ? `《${book.title}》已在书架` : `已收进书架《${book.title}》`);
+    } catch (error) {
+      showToast(error.message);
+      if (/没有提取到正文|抓不到|禁止抓取/.test(error.message)) {
+        S.openTextImport(item.url);
+      }
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+
+  async function importFeedEntry(entry, button) {
+    if (button.disabled) return;
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = '抓取中…';
+    try {
+      const book = await api('/api/import/url', {
+        method: 'POST',
+        body: JSON.stringify({ url: entry.url }),
+      });
+      S.refreshLibrary();
+      S.openBook(book.id);
+      S.closeModal('inboxModal');
+      showToast(book.duplicate ? `《${book.title}》已在书架` : `已收进书架《${book.title}》`);
+    } catch (error) {
+      showToast(error.message);
+      if (/没有提取到正文|抓不到|禁止抓取/.test(error.message)) {
+        S.openTextImport(entry.url);
+      }
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+
+  async function removeInboxItem(item) {
+    try {
+      await api(`/api/inbox/${item.id}`, { method: 'DELETE' });
+      F.inbox.items = F.inbox.items.filter((entry) => entry.id !== item.id);
+      updateInboxBadge();
+      renderInbox();
+      showToast('已从稍后读移除');
+    } catch (error) {
+      showToast(error.message);
+    }
+  }
+
+  async function addInboxItem(event) {
+    event.preventDefault();
+    const input = $('#laterUrl');
+    const url = input.value.trim();
+    if (!url) {
+      input.focus();
+      return;
+    }
+    try {
+      const data = await api('/api/inbox', {
+        method: 'POST',
+        body: JSON.stringify({ url, source: 'manual' }),
+      });
+      input.value = '';
+      if (data.item && !data.item.duplicate) {
+        F.inbox.items.unshift(data.item);
+        showToast('已加入稍后读');
+      } else {
+        showToast('这条网址已经在稍后读里');
+      }
+      updateInboxBadge();
+      renderInbox();
+    } catch (error) {
+      showToast(error.message);
+    }
+  }
+
+  async function refreshFeed(feed, button) {
+    if (button.disabled) return;
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = '检查中…';
+    try {
+      const data = await api(`/api/feeds/${feed.id}/refresh`, { method: 'POST' });
+      F.inbox.entriesFeedId = feed.id;
+      F.inbox.entriesTitle = data.title || feed.title || '';
+      F.inbox.entries = Array.isArray(data.entries) ? data.entries : [];
+      const stored = F.inbox.feeds.find((item) => item.id === feed.id);
+      if (stored) {
+        stored.title = data.title || stored.title;
+        stored.lastError = '';
+        stored.lastFetched = new Date().toISOString();
+      }
+      showToast(`找到 ${F.inbox.entries.length} 篇文章`);
+    } catch (error) {
+      const stored = F.inbox.feeds.find((item) => item.id === feed.id);
+      if (stored) stored.lastError = error.message;
+      showToast(error.message);
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+      renderInbox();
+    }
+  }
+
+  async function addFeed(event) {
+    event.preventDefault();
+    const input = $('#feedUrl');
+    const url = input.value.trim();
+    if (!url) {
+      input.focus();
+      return;
+    }
+    try {
+      const data = await api('/api/feeds', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      });
+      const feed = data.feed;
+      input.value = '';
+      if (!feed) return;
+      const index = F.inbox.feeds.findIndex((item) => item.id === feed.id);
+      if (index >= 0) F.inbox.feeds[index] = feed;
+      else F.inbox.feeds.unshift(feed);
+      renderInbox();
+      if (feed.duplicate) {
+        showToast('这个订阅已经加过了');
+      } else {
+        await refreshFeed(feed, { disabled: false, textContent: '查看更新' });
+      }
+    } catch (error) {
+      showToast(error.message);
+    }
+  }
+
+  async function removeFeed(feed) {
+    const ok = await showConfirm({
+      title: `退订「${feed.title || hostOf(feed.url)}」？`,
+      message: '只会停止读取这个订阅，已经收进书架的文章不受影响。',
+      okText: '退订',
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/feeds/${feed.id}`, { method: 'DELETE' });
+      F.inbox.feeds = F.inbox.feeds.filter((item) => item.id !== feed.id);
+      if (F.inbox.entriesFeedId === feed.id) {
+        F.inbox.entriesFeedId = '';
+        F.inbox.entries = [];
+      }
+      renderInbox();
+      showToast('已退订');
+    } catch (error) {
+      showToast(error.message);
+    }
+  }
+
+  function bookmarkletCode() {
+    const base = `${location.origin}/?add=`;
+    return (
+      'javascript:(()=>{window.open(' +
+      JSON.stringify(base) +
+      "+encodeURIComponent(location.href),'_blank')})()"
+    );
+  }
+
+  function prepareBookmarklet() {
+    const link = $('#bookmarkletLink');
+    if (!link) return;
+    const code = bookmarkletCode();
+    link.setAttribute('href', code);
+    link.dataset.code = code;
+  }
+
+  function openInbox() {
+    const modal = $('#inboxModal');
+    if (!modal) return;
+    modal.hidden = false;
+    prepareBookmarklet();
+    renderInbox();
+    loadInbox();
+  }
+
   /* ------------------------------- events ------------------------------- */
 
   function bind() {
     $('#shelfLanBtn')?.addEventListener('click', openLanModal);
+    $('#inboxBtn')?.addEventListener('click', openInbox);
+    $('#inboxTabs')?.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-inbox-tab]');
+      if (!button) return;
+      F.inbox.tab = button.dataset.inboxTab || 'later';
+      renderInbox();
+    });
+    $('#laterForm')?.addEventListener('submit', addInboxItem);
+    $('#feedForm')?.addEventListener('submit', addFeed);
+    $('#copyBookmarklet')?.addEventListener('click', () => {
+      copyText($('#bookmarkletLink').dataset.code || bookmarkletCode(), '书签代码已复制');
+    });
     $('#backupBtn')?.addEventListener('click', openBackupModal);
     $('#downloadBackupBtn')?.addEventListener('click', downloadBackup);
     $('#restoreBackupBtn')?.addEventListener('click', () => {
@@ -1113,6 +1510,11 @@
       restoreBackupFile(file);
     });
     $('#notebookBtn').addEventListener('click', openNotebook);
+    $('#goalSeg')?.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-goal]');
+      if (!button) return;
+      setGoal(Number(button.dataset.goal) || 0);
+    });
     $('#notebookSeg').addEventListener('click', (event) => {
       const button = event.target.closest('button[data-scope]');
       if (!button) return;
@@ -1210,14 +1612,19 @@
     clearSleep();
     if (F.focus) updateFocus();
     loadStats();
+    loadInbox();
   }
 
   function init() {
     bind();
     $('#focusToggle').checked = F.focus;
     $('#ambientVolume').value = F.ambientVolume;
+    $$('#goalSeg button').forEach((button) => {
+      button.classList.toggle('active', Number(button.dataset.goal) === F.goal);
+    });
     loadStats();
     loadLanInfo();
+    loadInbox();
     if (F.focus) {
       $('#readerView').classList.add('focus-mode');
     }

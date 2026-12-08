@@ -30,10 +30,12 @@ import assets_local
 import backup
 import book_import
 import bookbuild
+import epub_export
 import epub_import
 import fonts
 import html_import
 import importer
+import inbox
 import logutil
 import net
 import stats
@@ -48,7 +50,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -283,6 +285,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self._events()
             if path == "/api/library":
                 return self._json({"books": store.list_books()})
+            if path == "/api/inbox":
+                return self._json(inbox.list_data())
+            if path == "/api/search":
+                query = (query.get("q") or [""])[0].strip()
+                if not query:
+                    return self._json({"query": "", "total": 0, "hits": []})
+                if len(query) > 100:
+                    return self._error("搜索词太长", 400)
+                hits = []
+                total = 0
+                for summary in store.list_books():
+                    book = store.get_book(summary.get("id") or "")
+                    if not book:
+                        continue
+                    result = store.search_book(book, query, max_hits=30)
+                    total += result.get("total") or 0
+                    for hit in result.get("hits") or []:
+                        hit["bookId"] = book["id"]
+                        hit["bookTitle"] = book.get("title") or "未命名"
+                        hits.append(hit)
+                        if len(hits) >= 120:
+                            break
+                    if len(hits) >= 120:
+                        break
+                return self._json(
+                    {"query": query, "total": total, "hits": hits[:120]}
+                )
             if path == "/api/health":
                 return self._json(
                     {
@@ -331,6 +360,30 @@ class Handler(BaseHTTPRequestHandler):
                     extra={
                         "Content-Disposition": (
                             f'attachment; filename="shiye-{match.group(1)}.zip"'
+                        )
+                    },
+                )
+
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/export/epub", path
+            )
+            if match:
+                book = store.get_book(match.group(1))
+                if not book:
+                    return self._error("书不存在", 404)
+                try:
+                    data = epub_export.build_epub(book)
+                except ValueError as exc:
+                    return self._error(str(exc), 422)
+                title = re.sub(r'[\\/:*?"<>|\r\n]+', " ", book.get("title") or "未命名").strip()[:80] or "book"
+                quoted = urllib.parse.quote(f"{title}.epub")
+                return self._send_bytes(
+                    data,
+                    "application/epub+zip",
+                    extra={
+                        "Content-Disposition": (
+                            f"attachment; filename=\"shiye-{match.group(1)}.epub\"; "
+                            f"filename*=UTF-8''{quoted}"
                         )
                     },
                 )
@@ -471,6 +524,66 @@ class Handler(BaseHTTPRequestHandler):
                 if data is None:
                     return None
                 return self._import_url(data)
+            if path == "/api/inbox":
+                data = self._read_json()
+                if data is None:
+                    return None
+                if not isinstance(data, dict):
+                    return self._error("参数不正确", 400)
+                try:
+                    item = inbox.add_item(
+                        data.get("url") or "",
+                        title=data.get("title") or "",
+                        note=data.get("note") or "",
+                        source=data.get("source") or "manual",
+                    )
+                except ValueError as exc:
+                    return self._error(str(exc), 422)
+                return self._json({"ok": True, "item": item})
+            match = re.fullmatch(r"/api/inbox/([0-9a-f]{12})/import", path)
+            if match:
+                item = inbox.get_item(match.group(1))
+                if not item:
+                    return self._error("这条稍后读不存在", 404)
+                try:
+                    book = importer.import_url(item.get("url") or "")
+                except bookbuild.DuplicateFound as exc:
+                    inbox.remove_item(match.group(1))
+                    return self._json(
+                        {
+                            "id": exc.book_id,
+                            "title": exc.title,
+                            "chapterCount": exc.chapter_count,
+                            "duplicate": True,
+                        }
+                    )
+                except (bookbuild.ImportFailed, net.FetchError) as exc:
+                    return self._error(str(exc), 422)
+                except Exception:
+                    logger.exception("inbox import crashed: %s", item.get("url"))
+                    return self._error("导入失败：抓取或解析这个网址时出错", 500)
+                inbox.remove_item(match.group(1))
+                return self._book_response(book)
+            if path == "/api/feeds":
+                data = self._read_json()
+                if data is None:
+                    return None
+                if not isinstance(data, dict):
+                    return self._error("参数不正确", 400)
+                try:
+                    feed = inbox.add_feed(data.get("url") or "", title=data.get("title") or "")
+                except ValueError as exc:
+                    return self._error(str(exc), 422)
+                return self._json({"ok": True, "feed": feed})
+            match = re.fullmatch(r"/api/feeds/([0-9a-f]{12})/refresh", path)
+            if match:
+                try:
+                    result = inbox.refresh_feed(match.group(1))
+                except LookupError as exc:
+                    return self._error(str(exc), 404)
+                except ValueError as exc:
+                    return self._error(str(exc), 422)
+                return self._json(result)
             if path == "/api/import/text":
                 data = self._read_json()
                 if data is None:
@@ -539,6 +652,50 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.broadcast("library", {})
                 return self._json({"ok": True, "category": summary.get("category", "")})
             match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/meta", path
+            )
+            if match:
+                data = self._read_json()
+                if data is None:
+                    return None
+                if not isinstance(data, dict):
+                    return self._error("参数不正确", 400)
+                try:
+                    summary = store.update_meta(
+                        match.group(1),
+                        status=data.get("status"),
+                        tags=data.get("tags") if isinstance(data.get("tags"), list) else None,
+                    )
+                except ValueError as exc:
+                    return self._error(str(exc), 400)
+                if not summary:
+                    return self._error("书不存在", 404)
+                self.server.broadcast("library", {})
+                return self._json({"ok": True, "book": summary})
+            match = re.fullmatch(
+                r"/api/book/([0-9]{14}-[0-9a-f]{6})/cover", path
+            )
+            if match:
+                data = self._read_body(8 * 1024 * 1024)
+                if data is None:
+                    return None
+                ext = assets_local.detect_ext(data)
+                if ext not in ("png", "jpg", "webp", "gif"):
+                    return self._error("请选择 PNG / JPG / WebP / GIF 图片", 422)
+                book = store.get_book(match.group(1))
+                if not book:
+                    return self._error("书不存在", 404)
+                url = assets_local.save_asset(
+                    match.group(1),
+                    data,
+                    ext,
+                    "cover:" + hashlib.sha1(data).hexdigest(),
+                )
+                book["cover"] = url
+                store.save_book(book)
+                self.server.broadcast("library", {})
+                return self._json({"ok": True, "cover": url})
+            match = re.fullmatch(
                 r"/api/book/([0-9]{14}-[0-9a-f]{6})/progress", path
             )
             if match:
@@ -564,6 +721,12 @@ class Handler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/api/fonts/([0-9a-f]{12})", path)
             if match:
                 return self._json({"ok": fonts.delete_font(match.group(1))})
+            match = re.fullmatch(r"/api/inbox/([0-9a-f]{12})", path)
+            if match:
+                return self._json({"ok": inbox.remove_item(match.group(1))})
+            match = re.fullmatch(r"/api/feeds/([0-9a-f]{12})", path)
+            if match:
+                return self._json({"ok": inbox.remove_feed(match.group(1))})
             match = re.fullmatch(
                 r"/api/book/([0-9]{14}-[0-9a-f]{6})/annotations/(a[0-9a-f]{10})", path
             )

@@ -25,6 +25,7 @@ os.environ["SHIYE_DATA_DIR"] = DATA_DIR
 
 import book_import  # noqa: E402
 import bookbuild  # noqa: E402
+import epub_export  # noqa: E402
 import store  # noqa: E402
 import text_import  # noqa: E402
 
@@ -156,6 +157,99 @@ def make_zip_epub() -> bytes:
     return buffer.getvalue()
 
 
+def make_pdf(text: str = "Hello PDF reader") -> bytes:
+    stream = f"BT /F1 14 Tf 72 720 Td ({text}) Tj ET".encode("latin-1")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for index, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out.extend(f"{index} 0 obj\n".encode())
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+    xref = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n".encode())
+    out.extend(b"0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        out.extend(f"{offset:010d} 00000 n \n".encode())
+    out.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    )
+    return bytes(out)
+
+
+def make_cbz() -> bytes:
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8"
+        "z8BQDwAFgwJ/lY3Z7wAAAABJRU5ErkJggg=="
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr("pages/10.png", png)
+        archive.writestr("pages/2.png", png + b"\0")
+    return buffer.getvalue()
+
+
+def make_mobi(text: str, *, mobi_type: int = 2) -> bytes:
+    html = (
+        "<html><body><h1>第一章 雾中</h1><p>" + text + "</p>"
+        "<h1>第二章 灯下</h1><p>第二段正文。</p></body></html>"
+    ).encode("utf-8")
+    name = "雾中书".encode("utf-8")
+    header_len = 232
+    mobi_header = bytearray(header_len)
+    mobi_header[0:4] = b"MOBI"
+    mobi_header[4:8] = header_len.to_bytes(4, "big")
+    mobi_header[8:12] = mobi_type.to_bytes(4, "big")
+    mobi_header[12:16] = (65001).to_bytes(4, "big")
+    mobi_header[0x40:0x44] = (16 + header_len).to_bytes(4, "big")
+    mobi_header[0x44:0x48] = len(name).to_bytes(4, "big")
+    mobi_header[0x58:0x5C] = (0xFFFFFFFF).to_bytes(4, "big")
+    mobi_header[0x6C:0x70] = (0).to_bytes(4, "big")
+    rec0 = (
+        (1).to_bytes(2, "big")
+        + (0).to_bytes(2, "big")
+        + len(html).to_bytes(4, "big")
+        + (1).to_bytes(2, "big")
+        + (4096).to_bytes(2, "big")
+        + (0).to_bytes(2, "big")
+        + (0).to_bytes(2, "big")
+        + bytes(mobi_header)
+        + name
+    )
+    records = [rec0, html]
+    out = bytearray()
+    out.extend(b"TestBook".ljust(32, b"\0"))
+    out.extend((0).to_bytes(2, "big"))
+    out.extend((0).to_bytes(2, "big"))
+    out.extend((0).to_bytes(4, "big") * 3)
+    out.extend((0).to_bytes(4, "big") * 3)
+    out.extend(b"BOOK")
+    out.extend(b"MOBI")
+    out.extend((1).to_bytes(4, "big"))
+    out.extend((0).to_bytes(4, "big"))
+    out.extend(len(records).to_bytes(2, "big"))
+    offset = 78 + 8 * len(records)
+    offsets = []
+    for index, record in enumerate(records):
+        offsets.append(offset)
+        offset += len(record)
+    for index, start in enumerate(offsets):
+        out.extend(start.to_bytes(4, "big"))
+        out.extend(b"\0")
+        out.extend((index + 1).to_bytes(3, "big"))
+    for record in records:
+        out.extend(record)
+    return bytes(out)
+
+
 def titles(book: dict) -> list[str]:
     return [chapter["title"] for chapter in book["chapters"]]
 
@@ -226,18 +320,64 @@ def main() -> None:
     check("zip epub title", epub_in_zip["title"] == "雾岭来信", epub_in_zip["title"])
     check("zip epub chapters", len(epub_in_zip["chapters"]) == 2, str(titles(epub_in_zip)))
 
-    # ---------------- blocked formats ----------------
+    # ---------------- PDF / MOBI / CBZ ----------------
+    pdf = book_import.import_file("文字版.pdf", make_pdf())
+    check("pdf title", pdf["title"] == "文字版", pdf["title"])
+    check("pdf chapter", len(pdf["chapters"]) == 1, str(titles(pdf)))
+    pdf_html = (store.book_dir(pdf["id"]) / "chapters" / "0.html").read_text("utf-8")
+    check("pdf text extracted", "Hello PDF reader" in pdf_html, pdf_html[:120])
+
+    mobi = book_import.import_file("雾中书.mobi", make_mobi("这是 MOBI 正文。"))
+    check("mobi title", mobi["title"] == "雾中书", mobi["title"])
+    check("mobi chapters", len(mobi["chapters"]) == 2, str(titles(mobi)))
+    mobi_html = (store.book_dir(mobi["id"]) / "chapters" / "0.html").read_text("utf-8")
+    check("mobi text", "这是 MOBI 正文。" in mobi_html, mobi_html[:120])
+
+    azw3 = book_import.import_file("雾中书.azw3", make_mobi("这是 KF8 正文。", mobi_type=8))
+    check("azw3 label", azw3["source"].get("label") == "AZW3", str(azw3["source"]))
+    check("azw3 chapters", len(azw3["chapters"]) == 2, str(titles(azw3)))
+
+    cbz = book_import.import_file("漫画.cbz", make_cbz())
+    check("cbz pages", len(cbz["chapters"]) == 2, str(titles(cbz)))
+    check("cbz cover", bool(cbz.get("cover")), str(cbz.get("cover")))
+    first_page = (store.book_dir(cbz["id"]) / "chapters" / "0.html").read_text("utf-8")
+    second_page = (store.book_dir(cbz["id"]) / "chapters" / "1.html").read_text("utf-8")
+    check("cbz natural order", first_page != second_page and "comic-page" in first_page)
+    check("cbz assets", len(list((store.book_dir(cbz["id"]) / "assets").glob("*"))) >= 2)
+
+    zip_comic = book_import.import_file("图片包.zip", make_cbz())
+    check("image zip becomes cbz", zip_comic["source"].get("type") == "cbz", str(zip_comic["source"]))
+
+    # ---------------- rejected formats ----------------
     try:
-        book_import.import_file("x.pdf", b"%PDF-1.7\n...")
-        check("pdf rejected", False)
+        book_import.import_file("扫描版.pdf", make_pdf(""))
+        check("scanned pdf rejected", False)
     except bookbuild.ImportFailed as exc:
-        check("pdf rejected", "PDF" in str(exc), str(exc))
+        check("scanned pdf rejected", "扫描" in str(exc), str(exc))
 
     try:
-        book_import.import_file("x.mobi", b"\x00" * 60 + b"BOOKMOBI" + b"\x00" * 20)
-        check("mobi rejected", False)
+        book_import.import_file("x.cbr", b"Rar!\x1a\x07\x00")
+        check("cbr rejected", False)
     except bookbuild.ImportFailed as exc:
-        check("mobi rejected", "MOBI" in str(exc), str(exc))
+        check("cbr rejected", "CBR" in str(exc), str(exc))
+
+    # ---------------- EPUB export / round trip ----------------
+    export_data = epub_export.build_epub(cbz)
+    with zipfile.ZipFile(io.BytesIO(export_data)) as archive:
+        infos = archive.infolist()
+        names = archive.namelist()
+        check("epub export mimetype first", infos[0].filename == "mimetype")
+        check("epub export mimetype stored", infos[0].compress_type == zipfile.ZIP_STORED)
+        check("epub export opf", "OEBPS/content.opf" in names)
+        opf = archive.read("OEBPS/content.opf").decode("utf-8")
+        check("epub export chapters", 'href="chapters/0.xhtml"' in opf and
+              'href="chapters/1.xhtml"' in opf)
+        chapter0 = archive.read("OEBPS/chapters/0.xhtml").decode("utf-8")
+        check("epub export image rewrite", "../assets/" in chapter0 and "/assets/20" not in chapter0,
+              chapter0[:200])
+        check("epub export asset files", any(name.startswith("OEBPS/assets/") for name in names))
+    round_trip = book_import.import_file("导出.epub", export_data)
+    check("epub round trip chapters", len(round_trip["chapters"]) == 2, str(titles(round_trip)))
 
     # ---------------- splitter regression ----------------
     sections = text_import.split_sections(

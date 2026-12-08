@@ -82,6 +82,10 @@
           <span>本周分钟</span>
         </div>
         <div class="stat-bars" id="statBars" aria-hidden="true"></div>
+        <div class="goal-line" id="goalLine" hidden>
+          <div class="goal-track"><i id="goalFill"></i></div>
+          <span class="goal-label" id="goalLabel"></span>
+        </div>
         <div class="stat-note" id="statNote"></div>
       </section>
 
@@ -90,6 +94,8 @@
           <h2>我的书架 <span class="count" id="bookCount"></span></h2>
           <div class="shelf-title-actions">
             <button id="continueBtn" class="btn subtle" type="button" hidden>继续上次阅读</button>
+            <button id="globalSearchBtn" class="btn subtle" type="button">全书搜索</button>
+            <button id="inboxBtn" class="btn subtle" type="button">收集 <span class="count-pill" id="inboxCount"></span></button>
             <button id="manageBtn" class="btn subtle" type="button" hidden>管理</button>
           </div>
         </div>
@@ -99,6 +105,13 @@
             <input id="shelfSearch" type="search" placeholder="搜索书名、作者或来源" autocomplete="off" spellcheck="false">
           </label>
           <select id="shelfCategory" class="shelf-sort" aria-label="分类筛选"></select>
+          <select id="shelfStatus" class="shelf-sort" aria-label="阅读状态">
+            <option value="all">全部状态</option>
+            <option value="want">想读</option>
+            <option value="reading">在读</option>
+            <option value="done">读完</option>
+            <option value="none">未标记</option>
+          </select>
           <select id="shelfSort" class="shelf-sort" aria-label="排序方式">
             <option value="recent">最近阅读</option>
             <option value="added">最近添加</option>
@@ -116,7 +129,7 @@
           </div>
           <h3>书架还是空的</h3>
           <p>粘贴一篇文章网址，或导入一本带图片的小说，<br>它就会安静地待在这里。</p>
-          <p class="empty-tip">支持 EPUB、TXT / Markdown、DOCX、FB2、RTF、HTML、ZIP / TAR 压缩包和文件夹</p>
+          <p class="empty-tip">支持 EPUB、PDF、MOBI / AZW3、CBZ 漫画、TXT / Markdown、DOCX、FB2、RTF、HTML、ZIP / TAR 压缩包和文件夹</p>
         </div>
       </div>
 
@@ -228,6 +241,19 @@
               <button type="button" data-theme="sage"><i class="swatch sage"></i><span>护眼</span></button>
               <button type="button" data-theme="dark"><i class="swatch dark"></i><span>夜间</span></button>
               <button type="button" data-theme="black"><i class="swatch black"></i><span>纯黑</span></button>
+            </div>
+            <label class="setting-check">
+              <input type="checkbox" id="autoThemeToggle">
+              <span>日落自动切换到夜间，早上恢复纸色</span>
+            </label>
+          </div>
+          <div class="setting-group">
+            <label>每日阅读目标</label>
+            <div class="seg" id="goalSeg">
+              <button type="button" data-goal="0">不设</button>
+              <button type="button" data-goal="15">15 分</button>
+              <button type="button" data-goal="30">30 分</button>
+              <button type="button" data-goal="60">60 分</button>
             </div>
           </div>
           <div class="setting-group">
@@ -406,18 +432,20 @@
       <span id="bookMenuMeta"></span>
     </div>
     <button type="button" role="menuitem" data-book-action="read">继续阅读</button>
+    <button type="button" role="menuitem" data-book-action="info">书籍信息</button>
+    <button type="button" role="menuitem" data-book-action="export">导出 EPUB</button>
     <button type="button" role="menuitem" data-book-action="category">移动到分组</button>
     <button type="button" role="menuitem" data-book-action="select">选择</button>
     <button type="button" role="menuitem" class="danger" data-book-action="delete">删除</button>
   </div>
 
-  <input type="file" id="fileInput" accept=".epub,.html,.htm,.xhtml,.zip,.tar,.tgz,.tbz2,.txz,.gz,.txt,.text,.md,.markdown,.docx,.fb2,.rtf,.mht,.mhtml" multiple hidden>
+  <input type="file" id="fileInput" accept=".epub,.pdf,.mobi,.azw,.azw3,.prc,.cbz,.html,.htm,.xhtml,.zip,.tar,.tgz,.tbz2,.txz,.gz,.txt,.text,.md,.markdown,.docx,.fb2,.rtf,.mht,.mhtml" multiple hidden>
   <input type="file" id="folderInput" webkitdirectory multiple hidden>
   <div id="dropOverlay" class="drop-overlay" hidden>
     <div class="drop-card">
       <div class="drop-icon">↓</div>
       <strong>松手，收进书架</strong>
-      <span>EPUB / DOCX / TXT / ZIP / 文件夹，或网页链接</span>
+      <span>EPUB / PDF / MOBI / CBZ / DOCX / TXT / ZIP / 文件夹，或网页链接</span>
     </div>
   </div>
   <div id="categoryModal" class="modal" hidden>
@@ -454,6 +482,101 @@
     </div>
   </div>
 
+  <div id="bookInfoModal" class="modal" hidden>
+    <div class="modal-card book-info-card">
+      <div class="modal-head">
+        <h3>书籍信息</h3>
+        <button class="icon-btn modal-close" type="button" data-close="bookInfoModal" aria-label="关闭">×</button>
+      </div>
+      <div class="book-info-top">
+        <div class="book-info-cover" id="bookInfoCoverWrap">
+          <img id="bookInfoCover" alt="" hidden>
+          <span id="bookInfoInitial"></span>
+        </div>
+        <div class="book-info-fields">
+          <strong id="bookInfoTitle"></strong>
+          <p id="bookInfoMeta"></p>
+          <div class="book-info-actions">
+            <button class="btn ghost" id="bookInfoCoverBtn" type="button">更换封面</button>
+            <button class="btn ghost" id="bookInfoExportBtn" type="button">导出 EPUB</button>
+          </div>
+          <input type="file" id="bookInfoCoverFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+        </div>
+      </div>
+      <div class="setting-group">
+        <label>阅读状态</label>
+        <div class="seg info-status" id="bookInfoStatus">
+          <button type="button" data-status="">未标记</button>
+          <button type="button" data-status="want">想读</button>
+          <button type="button" data-status="reading">在读</button>
+          <button type="button" data-status="done">读完</button>
+        </div>
+      </div>
+      <label class="book-info-tags-label" for="bookInfoTags">标签</label>
+      <input id="bookInfoTags" class="modal-input" type="text" maxlength="200" placeholder="用逗号分隔，例如：悬疑, 都市, 长篇">
+      <div class="modal-actions">
+        <button class="btn ghost" type="button" data-close="bookInfoModal">取消</button>
+        <button class="btn primary" id="bookInfoSave" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="globalSearchModal" class="modal" hidden>
+    <div class="modal-card global-search-card">
+      <div class="modal-head">
+        <h3>全书搜索</h3>
+        <button class="icon-btn modal-close" type="button" data-close="globalSearchModal" aria-label="关闭">×</button>
+      </div>
+      <form id="globalSearchForm" class="search-form">
+        <input id="globalSearchInput" type="search" placeholder="搜索所有书的正文" autocomplete="off" spellcheck="false">
+        <button class="btn primary" type="submit">搜索</button>
+      </form>
+      <div class="search-summary" id="globalSearchSummary"></div>
+      <div class="global-search-results" id="globalSearchResults"></div>
+    </div>
+  </div>
+
+  <div id="inboxModal" class="modal" hidden>
+    <div class="modal-card inbox-card">
+      <div class="modal-head">
+        <h3>收集</h3>
+        <button class="icon-btn modal-close" type="button" data-close="inboxModal" aria-label="关闭">×</button>
+      </div>
+      <div class="seg inbox-tabs" id="inboxTabs">
+        <button type="button" data-inbox-tab="later" class="active">稍后读</button>
+        <button type="button" data-inbox-tab="feeds">订阅</button>
+      </div>
+
+      <section id="inboxLaterPane" class="inbox-pane">
+        <form id="laterForm" class="search-form">
+          <input id="laterUrl" type="text" placeholder="粘贴网址，稍后再读" spellcheck="false" autocomplete="off">
+          <button class="btn primary" type="submit">加入</button>
+        </form>
+        <div class="bookmarklet-box">
+          <div class="bookmarklet-copy">
+            <strong>浏览器书签</strong>
+            <p>把「收进拾页」拖到书签栏；在任意网页点一下，就会把当前页送进这里。</p>
+          </div>
+          <div class="bookmarklet-actions">
+            <a id="bookmarkletLink" class="btn ghost" href="#" draggable="true">收进拾页</a>
+            <button id="copyBookmarklet" class="btn ghost" type="button">复制代码</button>
+          </div>
+        </div>
+        <div id="laterList" class="inbox-list"></div>
+      </section>
+
+      <section id="inboxFeedsPane" class="inbox-pane" hidden>
+        <form id="feedForm" class="search-form">
+          <input id="feedUrl" type="text" placeholder="RSS / Atom 订阅地址" spellcheck="false" autocomplete="off">
+          <button class="btn primary" type="submit">订阅</button>
+        </form>
+        <p class="inbox-hint">订阅只读取公开的 RSS / Atom；新文章不会自动下载，点「查看更新」再挑想读的收进书架。</p>
+        <div id="feedList" class="inbox-list"></div>
+        <div id="feedEntries" class="feed-entries" hidden></div>
+      </section>
+    </div>
+  </div>
+
   <div id="backupModal" class="modal" hidden>
     <div class="modal-card">
       <div class="modal-head">
@@ -483,6 +606,7 @@
       </label>
       <div class="lan-info" id="lanInfoShelf">正在读取手机访问状态…</div>
       <button class="btn ghost lan-copy" id="copyLanBtnShelf" type="button" hidden>复制 Tailscale 链接</button>
+      <p class="lan-offline-hint">iPhone 想完全离线：长按书卡 →「导出 EPUB」，下载后用「图书」打开，不需要电脑在线。</p>
     </div>
   </div>
 

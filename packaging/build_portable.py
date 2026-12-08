@@ -42,6 +42,11 @@ APP_FILES = [
     "assets_local.py",
     "bookbuild.py",
     "backup.py",
+    "inbox.py",
+    "pdf_import.py",
+    "mobi_import.py",
+    "cbz_import.py",
+    "epub_export.py",
 ]
 
 
@@ -119,7 +124,7 @@ def compile_launchers() -> None:
 
 
 def write_readme() -> None:
-    text = r"""拾页 · 免安装便携版 v2.4.0
+    text = r"""拾页 · 免安装便携版 v2.5.0
 ==========================
 
 一、怎么开始
@@ -184,6 +189,8 @@ def build() -> None:
     for name in APP_FILES:
         shutil.copy2(ROOT / name, app_dir / name)
     shutil.copytree(ROOT / "static", app_dir / "static")
+    if (ROOT / "vendor").is_dir():
+        shutil.copytree(ROOT / "vendor", app_dir / "vendor")
     shutil.copy2(ROOT / "README.md", STAGE / "README-详细说明.md")
 
     extract_python(py_zip, STAGE / "python")

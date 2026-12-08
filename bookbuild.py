@@ -28,7 +28,7 @@ def create_book(
     for chapter in chapters:
         text = (chapter.get("text") or "").strip()
         html = (chapter.get("html") or "").strip()
-        if not html or not text:
+        if not html or (not text and not chapter.get("image_only")):
             continue
         clean.append(
             {

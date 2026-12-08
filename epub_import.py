@@ -317,7 +317,8 @@ def import_epub(data: bytes, filename: str = "") -> dict:
             )
             chapter_html = htmlutil.serialize_children(content)
             plain = htmlutil.to_plain_text(content)
-            if htmlutil.count_chars(plain) < 5 and not result.images:
+            has_image = "<img" in chapter_html.lower()
+            if htmlutil.count_chars(plain) < 5 and not has_image:
                 continue
 
             title = toc_map.get(path, "")
@@ -337,6 +338,7 @@ def import_epub(data: bytes, filename: str = "") -> dict:
                     "html": chapter_html,
                     "text": plain,
                     "headings": result.headings,
+                    "image_only": not plain.strip() and has_image,
                 }
             )
             chapter_paths.append(path)

@@ -1,8 +1,9 @@
 """One entry point for local files: detect the format and build a book.
 
-Supported: EPUB, TXT/Markdown (single file or a folder of chapters), DOCX,
-FB2, RTF, MHT/MHTML, HTML (single/folder), ZIP and TAR archives (including a
-folder of TXT chapters and an EPUB packed inside a ZIP).
+Supported: EPUB, PDF (text PDFs), MOBI (unencrypted classic), CBZ comics,
+TXT/Markdown (single file or a folder of chapters), DOCX, FB2, RTF, MHT/MHTML,
+HTML (single/folder), ZIP and TAR archives (including a folder of TXT chapters
+and an EPUB packed inside a ZIP).
 """
 
 from __future__ import annotations
@@ -15,12 +16,15 @@ import tarfile
 import zipfile
 
 import bookbuild
+import cbz_import
 import docx_import
 import epub_import
 import fb2_import
 import html_import
 import mht_import
+import mobi_import
 import net
+import pdf_import
 import rtf_import
 import store
 import text_import
@@ -28,16 +32,14 @@ import text_import
 TEXT_EXTS = {"txt", "text", "md", "markdown", "log"}
 DOC_EXTS = {"docx", "fb2", "rtf"}
 ARCHIVE_EXTS = {"zip", "tar", "tgz", "tbz2", "txz", "gz"}
+MOBI_EXTS = {"mobi", "azw", "azw3", "prc"}
 BLOCKED_EXTS = {
-    "pdf": "暂不支持 PDF，请先转成 EPUB 或 TXT 再导入",
-    "mobi": "暂不支持 MOBI / AZW3，请先转成 EPUB 再导入",
-    "azw": "暂不支持 MOBI / AZW3，请先转成 EPUB 再导入",
-    "azw3": "暂不支持 MOBI / AZW3，请先转成 EPUB 再导入",
-    "prc": "暂不支持 MOBI / AZW3，请先转成 EPUB 再导入",
+    "cbr": "CBR 需要先解压或转换成 CBZ / PDF 再导入",
     "doc": "旧版 .doc 不支持，请在 Word 里另存为 .docx 再导入",
     "rar": "RAR 压缩包需要先解压，或重新压成 ZIP 再导入",
     "7z": "7z 压缩包需要先解压，或重新压成 ZIP 再导入",
 }
+IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "avif"}
 MAX_ARCHIVE_FILES = 5000
 MAX_ARCHIVE_TOTAL = 400 * 1024 * 1024
 MAX_ARCHIVE_DEPTH = 2
@@ -48,7 +50,7 @@ IGNORED_DIRS = {
 GENERIC_FILE_RE = re.compile(
     r"^(readme|license|licence|copying|changelog|说明|使用说明|目录)(\.|$)", re.I
 )
-SUPPORTED = "EPUB、TXT / Markdown、DOCX、FB2、RTF、MHT、HTML、ZIP / TAR 压缩包"
+SUPPORTED = "EPUB、PDF（文字版）、MOBI、AZW3、CBZ 漫画、TXT / Markdown、DOCX、FB2、RTF、MHT、HTML、ZIP / TAR 压缩包"
 
 
 def _norm(path: str) -> str:
@@ -157,6 +159,14 @@ def detect_kind(name: str, data: bytes) -> str:
         return "epub"
     if ext == "docx" or _is_docx_zip(data):
         return "docx"
+    if ext == "cbz":
+        return "cbz"
+    if ext == "pdf" or head.startswith(b"%PDF"):
+        return "pdf"
+    if ext in MOBI_EXTS:
+        return "mobi"
+    if len(data) > 68 and data[60:68] in (b"BOOKMOBI", b"TEXtREAd"):
+        return "mobi"
     if ext == "zip" or data[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"):
         return "zip"
     if ext in ("tar", "tgz", "tbz2", "txz", "gz") or _looks_tar(data):
@@ -175,10 +185,6 @@ def detect_kind(name: str, data: bytes) -> str:
         return "tar" if ext == "gz" else "zip"
     if ext in BLOCKED_EXTS:
         return ext
-    if head.startswith(b"%PDF"):
-        return "pdf"
-    if len(data) > 68 and data[60:68] in (b"BOOKMOBI", b"TEXtREAd"):
-        return "mobi"
     lowered = head.lower()
     if b"<!doctype html" in lowered or b"<html" in lowered or b"<body" in lowered:
         return "html"
@@ -248,8 +254,24 @@ def _import_zip(data: bytes, filename: str, depth: int = 0) -> dict:
         raise bookbuild.ImportFailed("这个压缩包无法打开") from exc
     entries: list[tuple[str, bytes]] = []
     total = 0
+    image_names: list[str] = []
+    other_names: list[str] = []
     with archive:
-        for info in archive.infolist():
+        infos = archive.infolist()
+        for info in infos:
+            if info.is_dir():
+                continue
+            name = _norm(info.filename)
+            if not name or _is_ignored(name):
+                continue
+            ext = _ext(name)
+            if ext in IMAGE_EXTS:
+                image_names.append(name)
+            elif ext not in ("xml", "txt", "json", "nfo"):
+                other_names.append(name)
+        if image_names and not other_names and len(image_names) >= 2:
+            return cbz_import.import_cbz(data, _stem(filename) + ".cbz")
+        for info in infos:
             if info.is_dir():
                 continue
             name = _norm(info.filename)
@@ -438,6 +460,12 @@ def import_file(name: str, data: bytes, *, fallback_title: str = "", hint: str =
 
     if kind == "epub":
         return epub_import.import_epub(data, filename)
+    if kind == "pdf":
+        return pdf_import.import_pdf(data, filename, title_hint=fallback_title)
+    if kind == "mobi":
+        return mobi_import.import_mobi(data, filename)
+    if kind == "cbz":
+        return cbz_import.import_cbz(data, filename)
     if kind == "docx":
         sections, meta = docx_import.parse(data)
         return _import_sections(

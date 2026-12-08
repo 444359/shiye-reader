@@ -80,6 +80,8 @@ def _summary(book: dict) -> dict:
         "source": book.get("source") or {},
         "cover": book.get("cover") or "",
         "category": book.get("category") or "",
+        "status": book.get("status") or "",
+        "tags": [str(tag) for tag in (book.get("tags") or []) if str(tag).strip()],
         "chapterCount": len(chapters),
         "chars": book.get("chars") or 0,
         "addedAt": book.get("addedAt"),
@@ -146,6 +148,32 @@ def set_category(book_id: str, category: str) -> dict | None:
     if not book:
         return None
     book["category"] = (category or "").strip()[:24]
+    save_book(book)
+    return _summary(book)
+
+
+def update_meta(
+    book_id: str,
+    status: str | None = None,
+    tags: list[str] | None = None,
+) -> dict | None:
+    book = get_book(book_id)
+    if not book:
+        return None
+    if status is not None:
+        value = str(status or "").strip()
+        if value not in ("", "want", "reading", "done"):
+            raise ValueError("阅读状态不正确")
+        book["status"] = value
+    if tags is not None:
+        cleaned: list[str] = []
+        for tag in tags:
+            value = str(tag or "").strip()[:24]
+            if value and value not in cleaned:
+                cleaned.append(value)
+            if len(cleaned) >= 12:
+                break
+        book["tags"] = cleaned
     save_book(book)
     return _summary(book)
 

@@ -3,6 +3,7 @@ package com.shiye.reader;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
@@ -62,6 +63,7 @@ public final class TtsBridge {
                     public void onDone(String utteranceId) {
                         if (utteranceId != null && utteranceId.equals(currentId)) {
                             currentId = null;
+                            clearKeepAwake();
                             emit("onEnd", utteranceId, null);
                         }
                     }
@@ -70,6 +72,7 @@ public final class TtsBridge {
                     public void onError(String utteranceId) {
                         if (utteranceId != null && utteranceId.equals(currentId)) {
                             currentId = null;
+                            clearKeepAwake();
                             if (!paused) {
                                 emit("onError", utteranceId, "朗读失败，请检查系统语音引擎");
                             }
@@ -124,6 +127,9 @@ public final class TtsBridge {
             pausedVoice = voiceName == null ? "" : voiceName;
             pausedRate = (float) rate;
             currentId = id;
+            if (activity != null) {
+                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
             int result = tts.speak(
                     text, TextToSpeech.QUEUE_FLUSH, null, id
             );
@@ -175,6 +181,7 @@ public final class TtsBridge {
             currentId = null;
             pausedId = null;
             pausedText = null;
+            clearKeepAwake();
             if (tts != null) {
                 tts.stop();
             }
@@ -190,10 +197,21 @@ public final class TtsBridge {
             paused = true;
             pausedId = currentId;
             currentId = null;
+            clearKeepAwake();
             if (tts != null) {
                 tts.stop();
             }
         });
+    }
+
+    private void clearKeepAwake() {
+        try {
+            if (activity != null) {
+                activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        } catch (Exception ignored) {
+            // Activity may be finishing.
+        }
     }
 
     @JavascriptInterface
@@ -238,6 +256,7 @@ public final class TtsBridge {
     }
 
     void release() {
+        clearKeepAwake();
         if (tts != null) {
             try {
                 tts.stop();
