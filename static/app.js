@@ -1230,8 +1230,10 @@ function canLiveRefreshShelf() {
 async function refreshShelfLive() {
   if (shelfLiveBusy || !canLiveRefreshShelf()) return;
   shelfLiveBusy = true;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    const data = await api('/api/library');
+    const data = await api('/api/library', { signal: controller.signal });
     const next = (data.books || []).filter(Boolean);
     const signature = shelfLiveSignature(next);
     if (signature === shelfSignature) return;
@@ -1243,6 +1245,7 @@ async function refreshShelfLive() {
   } catch {
     // Keep the current shelf; retry on the next visible tick.
   } finally {
+    clearTimeout(timer);
     shelfLiveBusy = false;
   }
 }
