@@ -172,6 +172,9 @@ def restore_backup(data: bytes) -> dict:
                     raise ValueError("书信息损坏") from exc
                 if not isinstance(book, dict) or book.get("id") != item["id"]:
                     raise ValueError("书信息与书架索引不一致")
+            (staging / "library.json").write_text(
+                json.dumps(books, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
 
             for name in ("books", "fonts", "library.json", "stats.json"):
                 current = store.DATA_DIR / name
