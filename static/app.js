@@ -3821,7 +3821,7 @@ function init() {
   }, 45000);
   setInterval(() => {
     refreshShelfLive().catch(() => {});
-  }, 8000);
+  }, 5000);
   route();
 }
 
