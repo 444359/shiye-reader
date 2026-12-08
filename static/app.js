@@ -77,6 +77,8 @@ const PROGRESS_PENDING_KEY = 'shiye.progressPending';
 let progressFlushBusy = false;
 let progressOfflineNotified = false;
 let initialRoute = true;
+let shelfLiveBusy = false;
+let shelfSignature = '';
 let progressRaf = 0;
 let toastTimer = null;
 let restoreTimer = null;
@@ -1187,9 +1189,61 @@ async function refreshLibrary() {
   try {
     const data = await api('/api/library');
     state.books = (data.books || []).filter(Boolean);
+    shelfSignature = shelfLiveSignature(state.books);
     renderShelf();
   } catch (error) {
     showToast(`书架加载失败：${error.message}`);
+  }
+}
+
+function shelfLiveSignature(books) {
+  return (books || []).map((book) => {
+    const progress = book.progress || {};
+    return [
+      book.id,
+      book.progressUpdatedAt,
+      book.lastReadAt,
+      progress.chapter,
+      progress.ratio,
+      progress.updatedAt,
+      book.category,
+      book.title,
+      book.chapterCount,
+      book.cover,
+    ].join(':');
+  }).join('|');
+}
+
+function canLiveRefreshShelf() {
+  if (!state.books || !$('#shelfView') || $('#shelfView').hidden) return false;
+  if (!$('#readerView').hidden || state.shelfSelectMode || state.importing) return false;
+  if (document.visibilityState !== 'visible') return false;
+  if (!$('#bookMenu').hidden || !$('#categoryModal').hidden) return false;
+  if ($('#lanModal') && !$('#lanModal').hidden) return false;
+  if (!$('#confirmModal').hidden) return false;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || '')) {
+    return false;
+  }
+  return true;
+}
+
+async function refreshShelfLive() {
+  if (shelfLiveBusy || !canLiveRefreshShelf()) return;
+  shelfLiveBusy = true;
+  try {
+    const data = await api('/api/library');
+    const next = (data.books || []).filter(Boolean);
+    const signature = shelfLiveSignature(next);
+    if (signature === shelfSignature) return;
+    const y = window.scrollY;
+    state.books = next;
+    shelfSignature = signature;
+    renderShelf();
+    requestAnimationFrame(() => window.scrollTo(0, y));
+  } catch {
+    // Keep the current shelf; retry on the next visible tick.
+  } finally {
+    shelfLiveBusy = false;
   }
 }
 
@@ -3723,10 +3777,14 @@ function bindEvents() {
       saveProgressNow(true);
     } else {
       flushPendingProgress().catch(() => {});
+      refreshShelfLive().catch(() => {});
     }
   });
   window.addEventListener('online', () => {
     flushPendingProgress().catch(() => {});
+  });
+  window.addEventListener('focus', () => {
+    refreshShelfLive().catch(() => {});
   });
   window.addEventListener('resize', () => {
     hideSelectionToolbar();
@@ -3761,6 +3819,9 @@ function init() {
   setInterval(() => {
     flushPendingProgress().catch(() => {});
   }, 45000);
+  setInterval(() => {
+    refreshShelfLive().catch(() => {});
+  }, 8000);
   route();
 }
 
