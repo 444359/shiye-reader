@@ -404,7 +404,7 @@ public class MainActivity extends Activity {
         footLp.topMargin = dp(26);
         panel.addView(footNote, footLp);
 
-        TextView version = textView("拾页 2.5.1 · 离线优先", 11, Color.rgb(151, 137, 120),
+        TextView version = textView("拾页 2.5.2 · 离线优先", 11, Color.rgb(151, 137, 120),
                 Typeface.NORMAL);
         LinearLayout.LayoutParams versionLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,

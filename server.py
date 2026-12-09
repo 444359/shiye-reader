@@ -50,7 +50,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.5.1"
+VERSION = "2.5.2"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -779,7 +779,7 @@ class Handler(BaseHTTPRequestHandler):
             "addedAt": book.get("addedAt"),
             "lastReadAt": book.get("lastReadAt"),
             "progressUpdatedAt": syncmod.progress_timestamp(book),
-            "progressSavedAt": int(
+            "progressSavedAt": store.normalize_millis(
                 book.get("progressSavedAt")
                 or (book.get("progress") or {}).get("savedAt")
                 or 0

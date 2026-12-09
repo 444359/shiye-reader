@@ -1695,7 +1695,9 @@ async function renderBook(bookId, chapterParam) {
 
   if (state.renderedFor !== `${bookId}:${target}`) {
     await loadChapter(target, { progress: restorePoint, save: false });
-    saveProgressDebounced();
+    // Opening a book must not rewrite its saved position just because the
+    // page was rendered. Only an explicit chapter jump is a new position.
+    if (chapterParam !== null) saveProgressDebounced();
   } else if (state.chapter !== target) {
     state.chapter = target;
   }
@@ -1800,7 +1802,8 @@ function restoreProgress(progress) {
   const finish = () => {
     if (token !== state.restoreToken) return;
     state.restoring = false;
-    saveProgressDebounced();
+    // Do not save the restored position here: if the cache was stale this
+    // would stamp the old page as new and destroy the real progress.
   };
   if (isPaged()) {
     const apply = () => {
@@ -2084,6 +2087,15 @@ function normalizeProgress(payload) {
   return result;
 }
 
+function normalizeStamp(value) {
+  let ts = Math.max(0, Number(value) || 0);
+  // Older builds could store milliseconds multiplied twice (microseconds)
+  // or plain seconds. Bring every stored stamp back to milliseconds.
+  while (ts > 1e14) ts = Math.floor(ts / 1000);
+  if (ts > 0 && ts < 1e11) ts = Math.floor(ts * 1000);
+  return ts;
+}
+
 function readLocalProgress(bookId) {
   try {
     const raw = localStorage.getItem(progressLocalKey(bookId));
@@ -2091,7 +2103,15 @@ function readLocalProgress(bookId) {
     const data = JSON.parse(raw);
     const progress = normalizeProgress(data);
     if (!progress) return null;
-    return { ...progress, ts: Math.max(0, Number(data.ts) || 0) };
+    const ts = normalizeStamp(data.ts);
+    if (ts !== data.ts) {
+      try {
+        localStorage.setItem(progressLocalKey(bookId), JSON.stringify({ ...progress, ts }));
+      } catch {
+        /* ignore */
+      }
+    }
+    return { ...progress, ts };
   } catch {
     return null;
   }
@@ -2099,7 +2119,7 @@ function readLocalProgress(bookId) {
 
 function nextProgressStamp(bookId) {
   const local = readLocalProgress(bookId);
-  return Math.max(Date.now(), (local ? local.ts : 0) + 1);
+  return Math.max(normalizeStamp(Date.now()), (local ? local.ts : 0) + 1);
 }
 
 function writeLocalProgress(bookId, payload, ts = Date.now()) {
@@ -2108,7 +2128,7 @@ function writeLocalProgress(bookId, payload, ts = Date.now()) {
   try {
     localStorage.setItem(
       progressLocalKey(bookId),
-      JSON.stringify({ ...progress, ts: Math.max(0, Number(ts) || 0) })
+      JSON.stringify({ ...progress, ts: normalizeStamp(ts) })
     );
   } catch {
     /* storage may be unavailable */
@@ -2124,7 +2144,7 @@ function readPendingProgress() {
     const result = {};
     Object.entries(data).forEach(([bookId, value]) => {
       const progress = normalizeProgress(value);
-      if (progress) result[bookId] = { ...progress, ts: Math.max(0, Number(value.ts) || 0) };
+      if (progress) result[bookId] = { ...progress, ts: normalizeStamp(value.ts) };
     });
     return result;
   } catch {
@@ -2144,7 +2164,7 @@ function queuePendingProgress(bookId, payload, ts = Date.now()) {
   const progress = normalizeProgress(payload);
   if (!progress) return;
   const map = readPendingProgress();
-  map[bookId] = { ...progress, ts: Math.max(0, Number(ts) || Date.now()) };
+  map[bookId] = { ...progress, ts: normalizeStamp(ts) || Date.now() };
   writePendingProgress(map);
 }
 
@@ -2158,7 +2178,7 @@ function clearPendingProgress(bookId) {
 async function sendProgress(bookId, payload, options = {}) {
   const body = normalizeProgress(payload);
   if (!body) throw new Error('进度内容无效');
-  const localTs = Math.max(0, Number(options.localTs) || Date.now());
+  const localTs = Math.max(0, normalizeStamp(options.localTs) || Date.now());
   body.savedAt = localTs;
   const updatedAt = Math.floor(Number(options.updatedAt) || localTs / 1000);
   if (updatedAt > 0) body.updatedAt = updatedAt;
@@ -2181,11 +2201,11 @@ async function sendProgress(bookId, payload, options = {}) {
     const current = readLocalProgress(bookId);
     const serverSavedAt = Math.max(
       0,
-      Number(data && data.progressSavedAt) || 0,
-      Number(data && data.progress && data.progress.savedAt) || 0
+      normalizeStamp(data && data.progressSavedAt),
+      normalizeStamp(data && data.progress && data.progress.savedAt)
     );
     const serverTs = serverSavedAt
-      || (data && data.progressUpdatedAt ? Number(data.progressUpdatedAt) * 1000 : 0);
+      || normalizeStamp(data && data.progressUpdatedAt ? Number(data.progressUpdatedAt) * 1000 : 0);
     if (data && data.applied === false) {
       // The server already has a newer (or equal) save. Adopt it if it is at
       // least as new as this tab; otherwise keep the local position and retry
@@ -2232,10 +2252,11 @@ function mergeLocalProgress(book) {
   const local = readLocalProgress(book.id);
   const serverSavedAt = Math.max(
     0,
-    Number(book.progressSavedAt) || 0,
-    Number(book.progress && book.progress.savedAt) || 0
+    normalizeStamp(book.progressSavedAt),
+    normalizeStamp(book.progress && book.progress.savedAt)
   );
-  const serverTs = serverSavedAt || Math.max(0, Number(book.progressUpdatedAt) || 0) * 1000;
+  const serverTs = serverSavedAt
+    || normalizeStamp(Math.max(0, Number(book.progressUpdatedAt) || 0) * 1000);
   if (local && local.ts > serverTs + 1500) {
     book.progress = {
       chapter: local.chapter,

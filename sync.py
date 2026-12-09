@@ -55,7 +55,7 @@ def progress_timestamp(book: dict) -> int:
     progress = book.get("progress") if isinstance(book.get("progress"), dict) else {}
     for candidate in (progress.get("updatedAt"), book.get("progressUpdatedAt")):
         if isinstance(candidate, (int, float)) and candidate > 0:
-            return int(candidate)
+            return store.normalize_seconds(candidate)
     return _parse_time(book.get("lastReadAt"))
 
 
@@ -340,20 +340,13 @@ def apply_progress(book_id: str, data: dict) -> dict:
         if not book:
             raise ValueError("book not found")
         incoming = data.get("updatedAt")
-        try:
-            incoming_ts = int(incoming or 0)
-        except (TypeError, ValueError):
-            incoming_ts = 0
-        try:
-            incoming_saved = int(data.get("savedAt") or 0)
-        except (TypeError, ValueError):
-            incoming_saved = 0
+        incoming_ts = store.normalize_seconds(incoming) if incoming else 0
+        incoming_saved = store.normalize_millis(data.get("savedAt")) if data.get("savedAt") else 0
         current_ts = progress_timestamp(book)
         progress = book.get("progress") if isinstance(book.get("progress"), dict) else {}
-        try:
-            current_saved = int(book.get("progressSavedAt") or progress.get("savedAt") or 0)
-        except (TypeError, ValueError):
-            current_saved = 0
+        current_saved = store.normalize_millis(
+            book.get("progressSavedAt") or progress.get("savedAt") or 0
+        )
         if incoming_saved and current_saved:
             if incoming_saved <= current_saved:
                 return {

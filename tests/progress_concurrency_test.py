@@ -144,6 +144,25 @@ def main() -> None:
               str(progress))
         check("highest ratio wins", progress.get("ratio") == 1.0, str(progress.get("ratio")))
 
+        status, legacy_units = request(
+            base,
+            path,
+            "PUT",
+            {
+                "chapter": 1,
+                "ratio": 0.8,
+                "savedAt": (base_ts + 200) * 1_000_000,
+                "updatedAt": (base_ts + 200) * 1000,
+            },
+        )
+        check(
+            "legacy units normalized",
+            status == 200
+            and legacy_units.get("applied") is True
+            and legacy_units.get("progressSavedAt") == (base_ts + 200) * 1000,
+            str(legacy_units),
+        )
+
         status, stale = request(
             base,
             path,

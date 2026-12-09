@@ -60,6 +60,32 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+def normalize_seconds(value) -> int:
+    """Normalize legacy second / millisecond / microsecond stamps to seconds."""
+    try:
+        ts = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    while ts > 10**14:
+        ts //= 1000
+    if ts > 10**11:
+        ts //= 1000
+    return max(0, ts)
+
+
+def normalize_millis(value) -> int:
+    """Normalize legacy second / millisecond / microsecond stamps to millis."""
+    try:
+        ts = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    while ts > 10**14:
+        ts //= 1000
+    if 0 < ts < 10**11:
+        ts *= 1000
+    return max(0, ts)
+
+
 def new_book_id() -> str:
     return time.strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3)
 
@@ -115,8 +141,8 @@ def _summary(book: dict) -> dict:
         "chars": book.get("chars") or 0,
         "addedAt": book.get("addedAt"),
         "lastReadAt": book.get("lastReadAt"),
-        "progressUpdatedAt": int(updated_at) if isinstance(updated_at, (int, float)) else 0,
-        "progressSavedAt": int(saved_at) if isinstance(saved_at, (int, float)) else 0,
+        "progressUpdatedAt": normalize_seconds(updated_at) if updated_at else 0,
+        "progressSavedAt": normalize_millis(saved_at) if saved_at else 0,
         "progress": progress,
     }
 
@@ -227,8 +253,8 @@ def update_progress(
             return None
         chapter = max(0, min(int(chapter), len(chapters) - 1))
         ratio = max(0.0, min(float(ratio), 1.0))
-        stamp = int(updated_at) if updated_at else int(time.time())
-        seq = int(saved_at) if saved_at else 0
+        stamp = normalize_seconds(updated_at) if updated_at else int(time.time())
+        seq = normalize_millis(saved_at) if saved_at else 0
         progress = {"chapter": chapter, "ratio": round(ratio, 5), "updatedAt": stamp}
         if seq > 0:
             progress["savedAt"] = seq
