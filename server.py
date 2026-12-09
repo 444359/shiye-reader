@@ -50,7 +50,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -779,6 +779,11 @@ class Handler(BaseHTTPRequestHandler):
             "addedAt": book.get("addedAt"),
             "lastReadAt": book.get("lastReadAt"),
             "progressUpdatedAt": syncmod.progress_timestamp(book),
+            "progressSavedAt": int(
+                book.get("progressSavedAt")
+                or (book.get("progress") or {}).get("savedAt")
+                or 0
+            ),
             "progress": book.get("progress") or {"chapter": 0, "ratio": 0},
             "linkMap": book.get("linkMap") or {},
             "annotationCount": len(store.list_annotations(book_id)),
@@ -831,7 +836,11 @@ class Handler(BaseHTTPRequestHandler):
             updated_at = int(data.get("updatedAt") or 0)
         except (TypeError, ValueError):
             updated_at = 0
-        if updated_at:
+        try:
+            saved_at = int(data.get("savedAt") or 0)
+        except (TypeError, ValueError):
+            saved_at = 0
+        if updated_at or saved_at:
             try:
                 result = syncmod.apply_progress(
                     book_id,
@@ -841,6 +850,7 @@ class Handler(BaseHTTPRequestHandler):
                         "block": data.get("block"),
                         "anchor": str(data.get("anchor") or ""),
                         "updatedAt": updated_at,
+                        "savedAt": saved_at,
                     },
                 )
             except ValueError as exc:
@@ -853,6 +863,7 @@ class Handler(BaseHTTPRequestHandler):
                     "applied": result.get("applied", False),
                     "progress": result.get("progress"),
                     "progressUpdatedAt": result.get("progressUpdatedAt") or 0,
+                    "progressSavedAt": result.get("progressSavedAt") or 0,
                 }
             )
         summary = store.update_progress(
@@ -861,6 +872,7 @@ class Handler(BaseHTTPRequestHandler):
             ratio,
             block=data.get("block"),
             anchor=str(data.get("anchor") or ""),
+            saved_at=int(time.time() * 1000),
         )
         if not summary:
             return self._error("书不存在", 404)
@@ -871,6 +883,7 @@ class Handler(BaseHTTPRequestHandler):
                 "applied": True,
                 "progress": summary.get("progress"),
                 "progressUpdatedAt": summary.get("progressUpdatedAt") or 0,
+                "progressSavedAt": summary.get("progressSavedAt") or 0,
             }
         )
 

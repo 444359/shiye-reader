@@ -29,22 +29,22 @@
 
 ## 下载
 
-不想装 Python：到 [Releases](../../releases/latest) 下载 `shiye-portable-v2.5.0.zip`，解压后双击 `拾页.exe` 即可。内置 Python 运行时，不写注册表、不需要管理员权限。
+不想装 Python：到 [Releases](../../releases/latest) 下载 `shiye-portable-v2.5.1.zip`，解压后双击 `拾页.exe` 即可。内置 Python 运行时，不写注册表、不需要管理员权限。
 
-安卓手机：下载 `shiye-android-v2.5.0.apk` 直接安装。一个 APK 同时包含本机离线阅读和电脑书架客户端；连接电脑时会自动同步书架与进度。
+安卓手机：下载 `shiye-android-v2.5.1.apk` 直接安装。一个 APK 同时包含本机离线阅读和电脑书架客户端；连接电脑时会自动同步书架与进度。
 
 ## 启动
 
 ### 方式一：免安装便携版（推荐给不装 Python 的人）
 
-1. 下载 `shiye-portable-v2.5.0.zip`，解压出「拾页-便携版」文件夹
+1. 下载 `shiye-portable-v2.5.1.zip`，解压出「拾页-便携版」文件夹
 2. 把解压出的文件夹放到桌面或任意目录
 3. 双击 **`拾页.exe`**
 
 内置 Python 运行时，**不需要安装 Python、不需要管理员权限、不写注册表**。书架、笔记、图片都在程序旁边的 `data\` 里；整个文件夹复制走就是完整备份。
 
 - 手机 / 远程阅读：打开任意一本书 →「Aa 设置 → 手机 / 远程阅读」→ 打开开关，再复制带令牌的链接。只有一个 `拾页.exe`，不需要第二个程序
-- 文件约 10.8 MB，校验值在 Release 的 `shiye-portable-v2.5.0.sha256.txt`
+- 文件约 10.8 MB，校验值在 Release 的 `shiye-portable-v2.5.1.sha256.txt`
 - 未签名 exe 首次运行可能触发 Windows SmartScreen：点「更多信息 → 仍要运行」
 - 不要只把 `拾页.exe` 单独复制出去，它需要旁边的 `app\` 和 `python\` 文件夹
 
@@ -77,7 +77,7 @@ python server.py --open --lan    :: 直接打开手机访问（等价于把开�
 
 ## 安卓 App
 
-`shiye-android-v2.5.0.apk` 支持 Android 7.0 及以上（arm64 手机；模拟器可用 x86_64）。安装后是同一个 App 里的两种模式：
+`shiye-android-v2.5.1.apk` 支持 Android 7.0 及以上（arm64 手机；模拟器可用 x86_64）。安装后是同一个 App 里的两种模式：
 
 - **本机书架**：书、图片、字体、摘录、阅读进度都保存在手机的 App 私有目录，不需要电脑。支持 EPUB、PDF、MOBI / AZW3、CBZ、TXT / Markdown、DOCX、FB2、RTF、MHT、HTML、ZIP / TAR 和单文件导入；字体可在「Aa 设置 → 自定义字体」上传。
 - **连接电脑**：电脑打开「Aa 设置 → 手机 / 远程阅读」开关，复制带 `?t=` 的链接，填到手机 App 里，点「连接并同步」。手机和电脑需要在同一个 Wi-Fi，或同一个 Tailscale 网络。
@@ -88,7 +88,7 @@ python server.py --open --lan    :: 直接打开手机访问（等价于把开�
 - **朗读**：使用手机系统的中文语音引擎。若点朗读提示「系统语音引擎不可用」，在系统设置里安装中文 TTS 语音包即可。
 - **数据位置**：`/data/data/com.shiye.reader/files/data/`（卸载 App 会一起删除；重要数据请保留电脑上的副本）。
 
-电脑端需要 v2.5.0 或更新版本才能使用开关和同步接口；旧版电脑端只能用手机浏览器阅读，不能同步。
+电脑端需要 v2.5.1 或更新版本才能使用开关和同步接口；旧版电脑端只能用手机浏览器阅读，不能同步。
 
 构建安卓包（开发者）：需要 JDK 17、Android SDK 35、Gradle 8.11.1 和 Python 3.12。默认用 PATH 里的 `python`；如果命令行找不到，先设置 `SHIYE_PYTHON` 指向 Python 3.12：
 

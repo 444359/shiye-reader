@@ -2097,6 +2097,11 @@ function readLocalProgress(bookId) {
   }
 }
 
+function nextProgressStamp(bookId) {
+  const local = readLocalProgress(bookId);
+  return Math.max(Date.now(), (local ? local.ts : 0) + 1);
+}
+
 function writeLocalProgress(bookId, payload, ts = Date.now()) {
   const progress = normalizeProgress(payload);
   if (!progress) return;
@@ -2153,9 +2158,10 @@ function clearPendingProgress(bookId) {
 async function sendProgress(bookId, payload, options = {}) {
   const body = normalizeProgress(payload);
   if (!body) throw new Error('进度内容无效');
-  const updatedAt = Math.floor(Number(options.updatedAt) || 0);
+  const localTs = Math.max(0, Number(options.localTs) || Date.now());
+  body.savedAt = localTs;
+  const updatedAt = Math.floor(Number(options.updatedAt) || localTs / 1000);
   if (updatedAt > 0) body.updatedAt = updatedAt;
-  const localTs = Math.max(0, Number(options.localTs) || 0);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
   try {
@@ -2173,13 +2179,27 @@ async function sendProgress(bookId, payload, options = {}) {
       data = null;
     }
     const current = readLocalProgress(bookId);
-    if (!current || !localTs || current.ts <= localTs) {
-      const saved = data && data.progress ? data.progress : body;
-      const serverTs = data && data.progressUpdatedAt
-        ? Number(data.progressUpdatedAt) * 1000
-        : Date.now();
-      writeLocalProgress(bookId, saved, serverTs);
+    const serverSavedAt = Math.max(
+      0,
+      Number(data && data.progressSavedAt) || 0,
+      Number(data && data.progress && data.progress.savedAt) || 0
+    );
+    const serverTs = serverSavedAt
+      || (data && data.progressUpdatedAt ? Number(data.progressUpdatedAt) * 1000 : 0);
+    if (data && data.applied === false) {
+      // The server already has a newer (or equal) save. Adopt it if it is at
+      // least as new as this tab; otherwise keep the local position and retry
+      // later instead of silently rolling the reader backwards.
+      if (serverTs && (!current || serverTs >= current.ts)) {
+        writeLocalProgress(bookId, data.progress || body, serverTs);
+        clearPendingProgress(bookId);
+      } else if (current) {
+        queuePendingProgress(bookId, current, current.ts);
+      }
+      return data;
     }
+    const saved = data && data.progress ? data.progress : body;
+    writeLocalProgress(bookId, saved, serverTs || localTs);
     clearPendingProgress(bookId);
     return data;
   } finally {
@@ -2195,7 +2215,6 @@ async function flushPendingProgress() {
     for (const [bookId, payload] of Object.entries(pending)) {
       try {
         await sendProgress(bookId, payload, {
-          updatedAt: payload.ts,
           localTs: payload.ts,
         });
         progressOfflineNotified = false;
@@ -2211,7 +2230,12 @@ async function flushPendingProgress() {
 function mergeLocalProgress(book) {
   if (!book || !book.id) return;
   const local = readLocalProgress(book.id);
-  const serverTs = Math.max(0, Number(book.progressUpdatedAt) || 0) * 1000;
+  const serverSavedAt = Math.max(
+    0,
+    Number(book.progressSavedAt) || 0,
+    Number(book.progress && book.progress.savedAt) || 0
+  );
+  const serverTs = serverSavedAt || Math.max(0, Number(book.progressUpdatedAt) || 0) * 1000;
   if (local && local.ts > serverTs + 1500) {
     book.progress = {
       chapter: local.chapter,
@@ -2220,6 +2244,7 @@ function mergeLocalProgress(book) {
       ...(local.anchor ? { anchor: local.anchor } : {}),
     };
     book.progressUpdatedAt = Math.floor(local.ts / 1000);
+    book.progressSavedAt = local.ts;
     queuePendingProgress(book.id, local, local.ts);
     setTimeout(() => flushPendingProgress().catch(() => {}), 0);
     return;
@@ -2239,20 +2264,27 @@ function saveProgressNow(useBeacon = false) {
   clearTimeout(saveTimer);
   if (state.restoring) return Promise.resolve();
   if (!state.book || state.chapter < 0) return Promise.resolve();
-  const payload = useBeacon && state.lastPayload ? state.lastPayload : progressPayload();
+  // Always read the current position. The old beacon path reused the last
+  // debounced payload, so hiding the tab could write an older page back.
+  const payload = progressPayload();
   state.lastPayload = payload;
   state.book.progress = payload;
   const summary = state.books.find((item) => item.id === state.book.id);
   if (summary) summary.progress = payload;
 
   const bookId = state.book.id;
-  const now = Date.now();
+  const now = nextProgressStamp(bookId);
   writeLocalProgress(bookId, payload, now);
   const url = `/api/book/${bookId}/progress`;
   if (useBeacon && navigator.sendBeacon) {
     queuePendingProgress(bookId, payload, now);
+    const body = {
+      ...payload,
+      updatedAt: Math.floor(now / 1000),
+      savedAt: now,
+    };
     try {
-      navigator.sendBeacon(url, new Blob([JSON.stringify(payload)], { type: 'application/json' }));
+      navigator.sendBeacon(url, new Blob([JSON.stringify(body)], { type: 'application/json' }));
     } catch {
       /* ignore */
     }

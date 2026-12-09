@@ -332,38 +332,68 @@ def import_bundle(data: bytes) -> dict:
 
 
 def apply_progress(book_id: str, data: dict) -> dict:
-    book = store.get_book(book_id)
-    if not book:
-        raise ValueError("book not found")
-    incoming = data.get("updatedAt")
-    try:
-        incoming_ts = int(incoming or 0)
-    except (TypeError, ValueError):
-        incoming_ts = 0
-    current_ts = progress_timestamp(book)
-    if incoming_ts and incoming_ts <= current_ts:
+    # The timestamp check and the write must be one critical section. Two
+    # progress saves arriving together could otherwise both pass the check and
+    # the older one could land last.
+    with store._lock:
+        book = store.get_book(book_id)
+        if not book:
+            raise ValueError("book not found")
+        incoming = data.get("updatedAt")
+        try:
+            incoming_ts = int(incoming or 0)
+        except (TypeError, ValueError):
+            incoming_ts = 0
+        try:
+            incoming_saved = int(data.get("savedAt") or 0)
+        except (TypeError, ValueError):
+            incoming_saved = 0
+        current_ts = progress_timestamp(book)
+        progress = book.get("progress") if isinstance(book.get("progress"), dict) else {}
+        try:
+            current_saved = int(book.get("progressSavedAt") or progress.get("savedAt") or 0)
+        except (TypeError, ValueError):
+            current_saved = 0
+        if incoming_saved and current_saved:
+            if incoming_saved <= current_saved:
+                return {
+                    "applied": False,
+                    "progressUpdatedAt": current_ts,
+                    "progressSavedAt": current_saved,
+                    "progress": progress,
+                }
+        elif incoming_ts and (
+            incoming_ts < current_ts or (current_saved and incoming_ts == current_ts)
+        ):
+            return {
+                "applied": False,
+                "progressUpdatedAt": current_ts,
+                "progressSavedAt": current_saved,
+                "progress": progress,
+            }
+        try:
+            chapter = int(data.get("chapter", 0))
+            ratio = float(data.get("ratio", 0))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("bad progress") from exc
+        if not incoming_saved and incoming_ts:
+            # Old clients only have second precision; retain a millisecond
+            # sequence so later browser saves can be ordered against this one.
+            incoming_saved = max(incoming_ts * 1000, current_saved + 1)
+        summary = store.update_progress(
+            book_id,
+            chapter,
+            ratio,
+            block=data.get("block"),
+            anchor=str(data.get("anchor") or ""),
+            updated_at=incoming_ts or None,
+            saved_at=incoming_saved or None,
+        )
+        if not summary:
+            raise ValueError("book not found")
         return {
-            "applied": False,
-            "progressUpdatedAt": current_ts,
-            "progress": book.get("progress") or {},
+            "applied": True,
+            "progressUpdatedAt": summary.get("progressUpdatedAt") or 0,
+            "progressSavedAt": summary.get("progressSavedAt") or incoming_saved or 0,
+            "progress": summary.get("progress") or {},
         }
-    try:
-        chapter = int(data.get("chapter", 0))
-        ratio = float(data.get("ratio", 0))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("bad progress") from exc
-    summary = store.update_progress(
-        book_id,
-        chapter,
-        ratio,
-        block=data.get("block"),
-        anchor=str(data.get("anchor") or ""),
-        updated_at=incoming_ts or None,
-    )
-    if not summary:
-        raise ValueError("book not found")
-    return {
-        "applied": True,
-        "progressUpdatedAt": summary.get("progressUpdatedAt") or 0,
-        "progress": summary.get("progress") or {},
-    }

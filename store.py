@@ -35,9 +35,25 @@ def ensure_dirs() -> None:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    # A unique temp name matters: progress saves can overlap on Windows, and a
+    # shared "book.json.tmp" makes one writer rename the other writer's file.
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        for attempt in range(6):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                # Antivirus / indexing can hold the target for a few ms.
+                if attempt == 5:
+                    raise
+                time.sleep(0.03 * (attempt + 1))
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
 
 def _now() -> str:
@@ -56,10 +72,20 @@ def book_dir(book_id: str) -> Path:
 
 
 def read_json(path: Path, default):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return default
+    # Windows can briefly deny a read while another thread replaces the file
+    # (or while antivirus scans it). Retry instead of treating it as corrupt.
+    for attempt in range(4):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return default
+        except OSError:
+            if attempt == 3:
+                return default
+            time.sleep(0.02 * (attempt + 1))
+        except ValueError:
+            return default
+    return default
 
 
 def write_json(path: Path, data) -> None:
@@ -73,6 +99,9 @@ def _summary(book: dict) -> dict:
     updated_at = book.get("progressUpdatedAt")
     if not isinstance(updated_at, (int, float)):
         updated_at = progress.get("updatedAt") if isinstance(progress, dict) else None
+    saved_at = book.get("progressSavedAt")
+    if not isinstance(saved_at, (int, float)):
+        saved_at = progress.get("savedAt") if isinstance(progress, dict) else None
     return {
         "id": book["id"],
         "title": book.get("title") or "未命名",
@@ -87,6 +116,7 @@ def _summary(book: dict) -> dict:
         "addedAt": book.get("addedAt"),
         "lastReadAt": book.get("lastReadAt"),
         "progressUpdatedAt": int(updated_at) if isinstance(updated_at, (int, float)) else 0,
+        "progressSavedAt": int(saved_at) if isinstance(saved_at, (int, float)) else 0,
         "progress": progress,
     }
 
@@ -109,13 +139,12 @@ def save_index(items: list[dict]) -> None:
 def save_book(book: dict) -> dict:
     ensure_dirs()
     bdir = book_dir(book["id"])
-    (bdir / "chapters").mkdir(parents=True, exist_ok=True)
-    (bdir / "assets").mkdir(parents=True, exist_ok=True)
-    book.setdefault("progress", {"chapter": 0, "ratio": 0.0})
-    book.setdefault("addedAt", _now())
-    write_json(bdir / "book.json", book)
-
     with _lock:
+        (bdir / "chapters").mkdir(parents=True, exist_ok=True)
+        (bdir / "assets").mkdir(parents=True, exist_ok=True)
+        book.setdefault("progress", {"chapter": 0, "ratio": 0.0})
+        book.setdefault("addedAt", _now())
+        write_json(bdir / "book.json", book)
         items = load_index()
         summary = _summary(book)
         for i, item in enumerate(items):
@@ -144,12 +173,13 @@ def list_books() -> list[dict]:
 
 
 def set_category(book_id: str, category: str) -> dict | None:
-    book = get_book(book_id)
-    if not book:
-        return None
-    book["category"] = (category or "").strip()[:24]
-    save_book(book)
-    return _summary(book)
+    with _lock:
+        book = get_book(book_id)
+        if not book:
+            return None
+        book["category"] = (category or "").strip()[:24]
+        save_book(book)
+        return _summary(book)
 
 
 def update_meta(
@@ -157,25 +187,26 @@ def update_meta(
     status: str | None = None,
     tags: list[str] | None = None,
 ) -> dict | None:
-    book = get_book(book_id)
-    if not book:
-        return None
-    if status is not None:
-        value = str(status or "").strip()
-        if value not in ("", "want", "reading", "done"):
-            raise ValueError("阅读状态不正确")
-        book["status"] = value
-    if tags is not None:
-        cleaned: list[str] = []
-        for tag in tags:
-            value = str(tag or "").strip()[:24]
-            if value and value not in cleaned:
-                cleaned.append(value)
-            if len(cleaned) >= 12:
-                break
-        book["tags"] = cleaned
-    save_book(book)
-    return _summary(book)
+    with _lock:
+        book = get_book(book_id)
+        if not book:
+            return None
+        if status is not None:
+            value = str(status or "").strip()
+            if value not in ("", "want", "reading", "done"):
+                raise ValueError("阅读状态不正确")
+            book["status"] = value
+        if tags is not None:
+            cleaned: list[str] = []
+            for tag in tags:
+                value = str(tag or "").strip()[:24]
+                if value and value not in cleaned:
+                    cleaned.append(value)
+                if len(cleaned) >= 12:
+                    break
+            book["tags"] = cleaned
+        save_book(book)
+        return _summary(book)
 
 
 def update_progress(
@@ -185,29 +216,36 @@ def update_progress(
     block: int | None = None,
     anchor: str = "",
     updated_at: int | None = None,
+    saved_at: int | None = None,
 ) -> dict | None:
-    book = get_book(book_id)
-    if not book:
-        return None
-    chapters = book.get("chapters") or []
-    if not chapters:
-        return None
-    chapter = max(0, min(int(chapter), len(chapters) - 1))
-    ratio = max(0.0, min(float(ratio), 1.0))
-    stamp = int(updated_at) if updated_at else int(time.time())
-    progress = {"chapter": chapter, "ratio": round(ratio, 5), "updatedAt": stamp}
-    if block is not None:
-        try:
-            progress["block"] = max(0, min(int(block), 100000))
-        except (TypeError, ValueError):
-            pass
-    if anchor:
-        progress["anchor"] = str(anchor)[:140]
-    book["progress"] = progress
-    book["progressUpdatedAt"] = stamp
-    book["lastReadAt"] = _now()
-    save_book(book)
-    return _summary(book)
+    with _lock:
+        book = get_book(book_id)
+        if not book:
+            return None
+        chapters = book.get("chapters") or []
+        if not chapters:
+            return None
+        chapter = max(0, min(int(chapter), len(chapters) - 1))
+        ratio = max(0.0, min(float(ratio), 1.0))
+        stamp = int(updated_at) if updated_at else int(time.time())
+        seq = int(saved_at) if saved_at else 0
+        progress = {"chapter": chapter, "ratio": round(ratio, 5), "updatedAt": stamp}
+        if seq > 0:
+            progress["savedAt"] = seq
+        if block is not None:
+            try:
+                progress["block"] = max(0, min(int(block), 100000))
+            except (TypeError, ValueError):
+                pass
+        if anchor:
+            progress["anchor"] = str(anchor)[:140]
+        book["progress"] = progress
+        book["progressUpdatedAt"] = stamp
+        if seq > 0:
+            book["progressSavedAt"] = seq
+        book["lastReadAt"] = _now()
+        save_book(book)
+        return _summary(book)
 
 
 TRASH_DIR = DATA_DIR / "trash"
