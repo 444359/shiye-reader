@@ -1,29 +1,41 @@
-拾页 · macOS 版 v2.5.3
+拾页 · macOS 版 v2.5.4
 =====================
 
 这是拾页的 macOS 源码运行包。阅读界面、书架、拾页本、手机访问等功能与 Windows 便携版相同。
 
-一、先装 Python
----------------
-macOS 通常不自带可用的 Python 3。请先安装一次 Python 3.12：
+一、先装 Python（3.10+，推荐 3.12）
+------------------------------------
+两种方式任选：
 
-  https://www.python.org/downloads/macos/
+A. python.org（最省事）
+   https://www.python.org/downloads/macos/
+   下载 macOS installer（Apple 芯片选 universal2），双击安装。
 
-下载 macOS installer（Apple 芯片选 universal2 即可），双击安装。
-安装完成后不需要重启。
+B. 已装 Homebrew
+   终端执行：
+     brew install python@3.12
+   不需要再手工建 python3 软链；新版启动脚本会自动找到
+   /opt/homebrew/opt/python@3.12/bin/python3.12 和 libexec/bin/python3。
 
-二、启动
---------
-1. 把整个「拾页-macOS」文件夹放到文稿、桌面或任意位置。
-2. 双击「启动拾页.command」。
-   如果 macOS 提示「无法打开，因为无法验证开发者」：
-   右键点击它 →「打开」→ 再点「打开」。
-   也可以打开「终端」，执行：
+二、启动（注意解压方式）
+------------------------
+1. 推荐在终端解压（会保留执行权限）：
+     cd ~/Downloads
+     unzip shiye-macos-v2.5.4.zip -d ~/Documents
+2. 如果使用 Finder 双击解压，macOS 的归档工具可能把
+   「启动拾页.command」的执行位吃掉。双击没反应时，打开终端：
      cd "拾页-macOS文件夹的路径"
      chmod +x 启动拾页.command
+3. 启动：
      ./启动拾页.command
-3. 会启动一个终端窗口，并自动用默认浏览器打开书架。
+   也可以双击；首次可能提示「无法验证开发者」：
+     - 右键点击 →「打开」→ 再点「打开」
+     - 或在终端执行：
+       xattr -d com.apple.quarantine 启动拾页.command
+4. 会启动一个终端窗口，并自动用默认浏览器打开书架。
    终端窗口不要关；关掉它或点书架右下角「退出阅读器」就会停止服务。
+5. 启动脚本会把实际使用的 Python 路径和版本写进
+   data/launcher-mac.log，排查时先看这个文件。
 
 三、和 Windows 自动同步
 -----------------------
@@ -57,4 +69,18 @@ macOS 首次运行如果弹出防火墙提示，请允许「Python」接受传�
 --------
 - 所有数据只保存在本文件夹的 data 里，不上传服务器。
 - 这个包是源码运行版，不含 Python 本身，也不含签名的 .app。
+- data 下的 stats.json、inbox.json、books/*/chapters、assets、annotations
+  会在首次使用对应功能时生成，不是解压不完整。
 - 不要在运行中直接删除 data 文件夹。
+
+七、排查
+--------
+* 双击没反应或提示权限不足：
+  先 chmod +x 启动拾页.command；再右键 →「打开」。
+* 提示 Python 版本太低：
+  看 data/launcher-mac.log 里选中的路径；
+  终端执行 /opt/homebrew/bin/python3.12 --version 确认 Homebrew 版本，
+  或从 python.org 安装 3.12。
+* 想确认服务是否正常：
+  curl http://127.0.0.1:8765/api/health
+  返回 version 应为 2.5.4。
