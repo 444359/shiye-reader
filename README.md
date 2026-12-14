@@ -33,6 +33,8 @@
 
 安卓手机：下载 `shiye-android-v2.5.2.apk` 直接安装。一个 APK 同时包含本机离线阅读和电脑书架客户端；连接电脑时会自动同步书架与进度。
 
+macOS：下载 `shiye-macos-v2.5.2.zip`。这是源码运行包，需要先安装 Python 3.10+（推荐 3.12），解压后双击 `启动拾页.command`。也可以只把 Windows 上导出的 EPUB 拷到 Mac，用「图书」离线读。
+
 ## 启动
 
 ### 方式一：免安装便携版（推荐给不装 Python 的人）
@@ -99,6 +101,18 @@ gradle assembleRelease
 ```
 
 APK 在 `android/app/build/outputs/apk/release/app-release.apk`。`android/` 只提交源码，`build/`、`.gradle/` 和 `local.properties` 已在 `.gitignore` 中排除。
+
+## macOS
+
+下载 `shiye-macos-v2.5.2.zip`，解压后得到「拾页-macOS」文件夹：
+
+1. 先安装 Python 3.12：https://www.python.org/downloads/macos/ （macOS 通常不自带可用的 Python 3）
+2. 双击 `启动拾页.command`。如果提示「无法验证开发者」，右键 →「打开」→ 再点「打开」
+3. 终端窗口会保持运行并自动打开浏览器书架；关掉终端窗口就会停止服务
+4. 想带 Windows 上的书：把 Windows「拾页-便携版\data」整个文件夹复制到「拾页-macOS」里，合并/替换同名 data 文件夹，再启动
+5. 手机访问：在 Aa 设置 →「手机 / 远程阅读」打开开关；macOS 首次运行如弹防火墙，请允许 Python 接受传入连接
+
+如果不想装 Python，也可以在 Windows 上右键书卡 →「导出 EPUB」，把 EPUB 拷到 Mac 用「图书」打开。
 
 ## 怎么导入
 
