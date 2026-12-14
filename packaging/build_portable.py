@@ -47,6 +47,7 @@ APP_FILES = [
     "mobi_import.py",
     "cbz_import.py",
     "epub_export.py",
+    "remote_sync.py",
 ]
 
 

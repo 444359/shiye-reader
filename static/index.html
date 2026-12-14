@@ -96,6 +96,7 @@
             <button id="continueBtn" class="btn subtle" type="button" hidden>继续上次阅读</button>
             <button id="globalSearchBtn" class="btn subtle" type="button">全书搜索</button>
             <button id="inboxBtn" class="btn subtle" type="button">收集 <span class="count-pill" id="inboxCount"></span></button>
+            <button id="remoteBtn" class="btn subtle" type="button">电脑同步</button>
             <button id="manageBtn" class="btn subtle" type="button" hidden>管理</button>
           </div>
         </div>
@@ -574,6 +575,24 @@
         <div id="feedList" class="inbox-list"></div>
         <div id="feedEntries" class="feed-entries" hidden></div>
       </section>
+    </div>
+  </div>
+
+  <div id="remoteModal" class="modal" hidden>
+    <div class="modal-card remote-card">
+      <div class="modal-head">
+        <h3>电脑同步</h3>
+        <button class="icon-btn modal-close" type="button" data-close="remoteModal" aria-label="关闭">×</button>
+      </div>
+      <p class="remote-hint">把另一台电脑的书架同步到本机，离线也能读；本机进度和新增的书会自动回传。链接在另一台电脑的「Aa 设置 → 手机 / 远程阅读」里复制。</p>
+      <input id="remoteUrl" class="modal-input" type="text" spellcheck="false" autocomplete="off" placeholder="http://192.168.1.10:8765/?t=...">
+      <div class="remote-actions">
+        <button class="btn primary" id="remoteSyncBtn" type="button">立即同步</button>
+        <button class="btn ghost" id="remoteOpenBtn" type="button">直接打开电脑书架</button>
+        <button class="btn ghost" id="remoteForgetBtn" type="button">清除链接</button>
+      </div>
+      <p class="remote-status" id="remoteStatus"></p>
+      <p class="remote-note">已连接后，本机启动、每 3 分钟以及关闭书/切后台时会自动同步；链接里含有访问令牌，只保存在本机。</p>
     </div>
   </div>
 

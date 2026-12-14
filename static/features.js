@@ -55,6 +55,7 @@
       }
     })(),
     inbox: { items: [], feeds: [], tab: 'later', entriesFeedId: '', entries: [], entriesTitle: '' },
+    remote: { link: '', lastSync: 0 },
     lanUrls: [],
     notebookToken: 0,
     annotationToken: 0,
@@ -1483,10 +1484,117 @@
     loadInbox();
   }
 
+  /* --------------------------- remote sync ------------------------------- */
+
+  function remoteStatus(message) {
+    const node = $('#remoteStatus');
+    if (node) node.textContent = message;
+  }
+
+  function remoteHost(link) {
+    try {
+      return new URL(link).host;
+    } catch {
+      return link;
+    }
+  }
+
+  async function loadRemoteInfo() {
+    try {
+      const data = await api('/api/remote');
+      F.remote.link = data.link || '';
+      F.remote.lastSync = Number(data.lastSync) || 0;
+      const input = $('#remoteUrl');
+      if (input && !input.value && F.remote.link) input.value = F.remote.link;
+      if (F.remote.link) {
+        remoteStatus(
+          F.remote.lastSync
+            ? `已连接：${remoteHost(F.remote.link)} · 上次同步 ${shortDate(new Date(F.remote.lastSync * 1000).toISOString())}`
+            : `已连接：${remoteHost(F.remote.link)}`
+        );
+      } else {
+        remoteStatus('还没有连接另一台电脑。填入链接后会自动同步。');
+      }
+    } catch (error) {
+      remoteStatus(error.message);
+    }
+  }
+
+  function openRemoteModal() {
+    const modal = $('#remoteModal');
+    if (!modal) return;
+    modal.hidden = false;
+    loadRemoteInfo();
+    setTimeout(() => $('#remoteUrl').focus({ preventScroll: true }), 60);
+  }
+
+  async function syncRemote() {
+    const input = $('#remoteUrl');
+    const url = input.value.trim();
+    if (!/^https?:\/\//i.test(url)) {
+      remoteStatus('请先粘贴完整的电脑书架链接。');
+      input.focus();
+      return;
+    }
+    const button = $('#remoteSyncBtn');
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = '同步中…';
+    remoteStatus('正在连接并同步，书多时可能需要几分钟，请不要关闭窗口…');
+    try {
+      const data = await api('/api/remote/sync', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      });
+      input.value = data.link || url;
+      F.remote.link = data.link || url;
+      F.remote.lastSync = Number(data.lastSync) || 0;
+      remoteStatus(
+        `同步完成：下载/更新 ${data.pulled || 0} 本，跳过 ${data.skipped || 0} 本，` +
+        `回传进度 ${data.pushedProgress || 0} 本，回传书 ${data.pushedBooks || 0} 本。`
+      );
+      await S.refreshLibrary();
+      showToast('电脑书架已同步到本机');
+    } catch (error) {
+      remoteStatus(`同步失败：${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+
+  function openRemoteLink() {
+    const input = $('#remoteUrl');
+    const url = (input.value || F.remote.link || '').trim();
+    if (!/^https?:\/\//i.test(url)) {
+      remoteStatus('请先粘贴完整的电脑书架链接。');
+      input.focus();
+      return;
+    }
+    window.open(url, '_blank', 'noopener');
+  }
+
+  async function forgetRemote() {
+    try {
+      await api('/api/remote', { method: 'DELETE' });
+      F.remote = { link: '', lastSync: 0 };
+      const input = $('#remoteUrl');
+      if (input) input.value = '';
+      remoteStatus('已清除连接。本机书架和进度不会被删除。');
+      showToast('已清除电脑同步链接');
+    } catch (error) {
+      remoteStatus(error.message);
+    }
+  }
+
   /* ------------------------------- events ------------------------------- */
 
   function bind() {
     $('#shelfLanBtn')?.addEventListener('click', openLanModal);
+    $('#remoteBtn')?.addEventListener('click', openRemoteModal);
+    $('#remoteSyncBtn')?.addEventListener('click', syncRemote);
+    $('#remoteOpenBtn')?.addEventListener('click', openRemoteLink);
+    $('#remoteForgetBtn')?.addEventListener('click', forgetRemote);
     $('#inboxBtn')?.addEventListener('click', openInbox);
     $('#inboxTabs')?.addEventListener('click', (event) => {
       const button = event.target.closest('button[data-inbox-tab]');

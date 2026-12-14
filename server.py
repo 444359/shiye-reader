@@ -38,6 +38,7 @@ import importer
 import inbox
 import logutil
 import net
+import remote_sync
 import stats
 import store
 import sync as syncmod
@@ -50,7 +51,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.5.2"
+VERSION = "2.5.3"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -328,6 +329,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"annotations": store.all_annotations()})
             if path == "/api/diagnostics":
                 return self._diagnostics()
+            if path == "/api/remote":
+                if not self._client_is_local():
+                    return self._error("只有本机可以查看电脑同步设置", 403)
+                return self._json(remote_sync.load_config())
             if path == "/api/lan":
                 return self._lan_info()
             if path == "/api/fonts":
@@ -519,6 +524,22 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self._error(str(exc), 422)
                 return self._json(result)
+            if path == "/api/remote/sync":
+                if not self._client_is_local():
+                    return self._error("只有本机可以同步电脑书架", 403)
+                data = self._read_json()
+                if data is None:
+                    return None
+                try:
+                    result = remote_sync.sync_all(str(data.get("url") or ""))
+                except ValueError as exc:
+                    return self._error(str(exc), 422)
+                self.server.broadcast("library", {})
+                return self._json(result)
+            if path == "/api/remote/push":
+                if not self._client_is_local():
+                    return self._error("只有本机可以回传进度", 403)
+                return self._json(remote_sync.push_progress_all())
             if path == "/api/import/url":
                 data = self._read_json()
                 if data is None:
@@ -727,6 +748,11 @@ class Handler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/api/feeds/([0-9a-f]{12})", path)
             if match:
                 return self._json({"ok": inbox.remove_feed(match.group(1))})
+            if path == "/api/remote":
+                if not self._client_is_local():
+                    return self._error("只有本机可以清除电脑同步设置", 403)
+                remote_sync.forget()
+                return self._json({"ok": True})
             match = re.fullmatch(
                 r"/api/book/([0-9]{14}-[0-9a-f]{6})/annotations/(a[0-9a-f]{10})", path
             )
@@ -1393,6 +1419,8 @@ def main() -> None:
         for phone_url in lan_urls(port, server.lan_token):
             print(f"Phone reading: {phone_url}")
     logger.info("server started on port %s lan=%s", port, lan_enabled)
+    if os.environ.get("SHIYE_DISABLE_AUTO_SYNC") != "1":
+        remote_sync.start_auto_sync(lambda: server.broadcast("library", {}))
     print("Press Ctrl+C to stop.")
     if not args.no_browser:
         threading.Timer(0.7, lambda: webbrowser.open(url)).start()

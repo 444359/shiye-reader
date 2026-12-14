@@ -1573,9 +1573,23 @@ async function refreshShelfLive() {
   }
 }
 
+function pushRemoteProgress(useBeacon = false) {
+  if (useBeacon && navigator.sendBeacon) {
+    try {
+      navigator.sendBeacon('/api/remote/push');
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+  fetch('/api/remote/push', { method: 'POST', keepalive: true }).catch(() => {});
+}
+
 function showShelf() {
   closeBookMenu();
-  if (state.book && !$('#readerView').hidden) saveProgressNow();
+  if (state.book && !$('#readerView').hidden) {
+    saveProgressNow().finally(() => pushRemoteProgress());
+  }
   state.chapterToken += 1;
   state.returnPoint = null;
   hideReturnChip();
@@ -4225,10 +4239,14 @@ function bindEvents() {
   });
 
   // Save on leave / hide
-  window.addEventListener('beforeunload', () => saveProgressNow(true));
+  window.addEventListener('beforeunload', () => {
+    saveProgressNow(true);
+    pushRemoteProgress(true);
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       saveProgressNow(true);
+      pushRemoteProgress(true);
     } else {
       flushPendingProgress().catch(() => {});
       refreshShelfLive().catch(() => {});
@@ -4236,6 +4254,7 @@ function bindEvents() {
   });
   window.addEventListener('online', () => {
     flushPendingProgress().catch(() => {});
+    pushRemoteProgress();
   });
   window.addEventListener('focus', () => {
     refreshShelfLive().catch(() => {});
