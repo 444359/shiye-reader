@@ -1,4 +1,4 @@
-拾页 · macOS 版 v2.5.4
+拾页 · macOS 版 v2.5.5
 =====================
 
 这是拾页的 macOS 源码运行包。阅读界面、书架、拾页本、手机访问等功能与 Windows 便携版相同。
@@ -21,7 +21,7 @@ B. 已装 Homebrew
 ------------------------
 1. 推荐在终端解压（会保留执行权限）：
      cd ~/Downloads
-     unzip shiye-macos-v2.5.4.zip -d ~/Documents
+     unzip shiye-macos-v2.5.5.zip -d ~/Documents
 2. 如果使用 Finder 双击解压，macOS 的归档工具可能把
    「启动拾页.command」的执行位吃掉。双击没反应时，打开终端：
      cd "拾页-macOS文件夹的路径"
@@ -83,4 +83,4 @@ macOS 首次运行如果弹出防火墙提示，请允许「Python」接受传�
   或从 python.org 安装 3.12。
 * 想确认服务是否正常：
   curl http://127.0.0.1:8765/api/health
-  返回 version 应为 2.5.4。
+  返回 version 应为 2.5.5。

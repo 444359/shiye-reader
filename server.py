@@ -51,7 +51,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.5.4"
+VERSION = "2.5.5"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -1256,7 +1256,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class ReaderServer(ThreadingHTTPServer):
-    allow_reuse_address = False
+    allow_reuse_address = True
     daemon_threads = True
     lan_mode = False
     lan_token = ""
