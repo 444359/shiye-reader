@@ -59,6 +59,14 @@ def progress_timestamp(book: dict) -> int:
     return _parse_time(book.get("lastReadAt"))
 
 
+def progress_saved_at(book: dict) -> int:
+    """Epoch milliseconds for the high-resolution save sequence (0 if legacy)."""
+    progress = book.get("progress") if isinstance(book.get("progress"), dict) else {}
+    return store.normalize_millis(
+        book.get("progressSavedAt") or progress.get("savedAt") or 0
+    )
+
+
 def _book_payload(book: dict) -> dict:
     summary = store._summary(book)
     summary["progressUpdatedAt"] = progress_timestamp(book)
@@ -245,9 +253,18 @@ def import_bundle(data: bytes) -> dict:
                     if duplicate_book:
                         duplicate_id = duplicate_book["id"]
                         duplicate_ts = progress_timestamp(duplicate_book)
-                        if duplicate_ts > progress_timestamp(book):
+                        duplicate_saved = progress_saved_at(duplicate_book)
+                        incoming_saved = progress_saved_at(book)
+                        duplicate_newer = (
+                            duplicate_saved > incoming_saved
+                            if duplicate_saved or incoming_saved
+                            else duplicate_ts > progress_timestamp(book)
+                        )
+                        if duplicate_newer:
                             book["progress"] = duplicate_book.get("progress")
                             book["progressUpdatedAt"] = duplicate_ts
+                            if duplicate_saved:
+                                book["progressSavedAt"] = duplicate_saved
                             book["lastReadAt"] = duplicate_book.get("lastReadAt")
                         if not book.get("category"):
                             book["category"] = duplicate_book.get("category") or ""
@@ -267,7 +284,12 @@ def import_bundle(data: bytes) -> dict:
             existing = store.get_book(book_id)
             incoming_ts = progress_timestamp(book)
             local_ts = progress_timestamp(existing) if existing else 0
-            use_incoming_progress = existing is None or incoming_ts >= local_ts
+            incoming_saved = progress_saved_at(book)
+            local_saved = progress_saved_at(existing) if existing else 0
+            if incoming_saved or local_saved:
+                use_incoming_progress = existing is None or incoming_saved >= local_saved
+            else:
+                use_incoming_progress = existing is None or incoming_ts >= local_ts
             created = existing is None
 
             if existing:
@@ -280,12 +302,18 @@ def import_bundle(data: bytes) -> dict:
                 if use_incoming_progress:
                     merged["progress"] = book.get("progress") or existing.get("progress")
                     merged["progressUpdatedAt"] = incoming_ts
+                    if incoming_saved:
+                        merged["progressSavedAt"] = incoming_saved
                     merged["lastReadAt"] = book.get("lastReadAt") or existing.get(
                         "lastReadAt"
                     )
                 else:
                     merged["progress"] = existing.get("progress")
                     merged["progressUpdatedAt"] = local_ts
+                    if local_saved:
+                        merged["progressSavedAt"] = local_saved
+                    else:
+                        merged.pop("progressSavedAt", None)
                     merged["lastReadAt"] = existing.get("lastReadAt")
             else:
                 merged = dict(book)
