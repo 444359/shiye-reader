@@ -55,7 +55,7 @@
       }
     })(),
     inbox: { items: [], feeds: [], tab: 'later', entriesFeedId: '', entries: [], entriesTitle: '' },
-    remote: { link: '', lastSync: 0 },
+    remote: { link: '', lastSync: 0, running: false, jobTimer: 0 },
     lanUrls: [],
     notebookToken: 0,
     annotationToken: 0,
@@ -1499,6 +1499,80 @@
     }
   }
 
+  function formatDuration(startedAt, finishedAt = 0) {
+    const start = Number(startedAt) || 0;
+    if (!start) return '';
+    const end = Number(finishedAt) || Math.floor(Date.now() / 1000);
+    const seconds = Math.max(0, end - start);
+    if (seconds < 60) return `${seconds} 秒`;
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`;
+  }
+
+  function setRemoteBusy(busy) {
+    F.remote.running = !!busy;
+    const button = $('#remoteSyncBtn');
+    if (!button) return;
+    button.disabled = !!busy;
+    button.textContent = busy ? '同步中…' : '立即同步';
+  }
+
+  function stopRemotePoll() {
+    if (F.remote.jobTimer) {
+      clearTimeout(F.remote.jobTimer);
+      F.remote.jobTimer = 0;
+    }
+  }
+
+  function describeRemoteJob(job) {
+    if (!job) return '';
+    if (job.state === 'running') {
+      const elapsed = formatDuration(job.startedAt);
+      return `${job.message || '正在同步…'}${elapsed ? ` · 已用 ${elapsed}` : ''} · 可关闭窗口，后台会继续`;
+    }
+    return job.message || '';
+  }
+
+  async function pollRemoteJob() {
+    stopRemotePoll();
+    setRemoteBusy(true);
+    try {
+      const job = await api('/api/remote/sync/status');
+      if (!job || job.state === 'idle') {
+        setRemoteBusy(false);
+        return;
+      }
+      if (job.state === 'running') {
+        remoteStatus(describeRemoteJob(job));
+        F.remote.jobTimer = setTimeout(pollRemoteJob, 1000);
+        return;
+      }
+      setRemoteBusy(false);
+      const input = $('#remoteUrl');
+      if (job.state === 'done') {
+        const data = job.result || {};
+        if (data.link) {
+          F.remote.link = data.link;
+          F.remote.lastSync = Number(data.lastSync) || 0;
+          if (input && !input.value.trim()) input.value = data.link;
+        }
+        remoteStatus(
+          `同步完成（${formatDuration(job.startedAt, job.finishedAt)}）：下载/更新 ${data.pulled || 0} 本，跳过 ${data.skipped || 0} 本，` +
+          `回传进度 ${data.pushedProgress || 0} 本，回传书 ${data.pushedBooks || 0} 本。`
+        );
+        await S.refreshLibrary();
+        showToast('电脑书架已同步到本机');
+      } else {
+        remoteStatus(`同步失败：${job.error || '请稍后重试'}`);
+      }
+    } catch (error) {
+      stopRemotePoll();
+      setRemoteBusy(false);
+      remoteStatus(`同步状态查询失败：${error.message}`);
+    }
+  }
+
   async function loadRemoteInfo() {
     try {
       const data = await api('/api/remote');
@@ -1514,6 +1588,14 @@
         );
       } else {
         remoteStatus('还没有连接另一台电脑。填入链接后会自动同步。');
+      }
+      try {
+        const job = await api('/api/remote/sync/status');
+        if (job && job.state === 'running') {
+          await pollRemoteJob();
+        }
+      } catch {
+        // Older server or status unavailable; keep the connection info above.
       }
     } catch (error) {
       remoteStatus(error.message);
@@ -1536,30 +1618,18 @@
       input.focus();
       return;
     }
-    const button = $('#remoteSyncBtn');
-    const original = button.textContent;
-    button.disabled = true;
-    button.textContent = '同步中…';
-    remoteStatus('正在连接并同步，书多时可能需要几分钟，请不要关闭窗口…');
+    setRemoteBusy(true);
+    remoteStatus('正在连接另一台电脑…');
     try {
-      const data = await api('/api/remote/sync', {
+      const started = await api('/api/remote/sync/start', {
         method: 'POST',
         body: JSON.stringify({ url }),
       });
-      input.value = data.link || url;
-      F.remote.link = data.link || url;
-      F.remote.lastSync = Number(data.lastSync) || 0;
-      remoteStatus(
-        `同步完成：下载/更新 ${data.pulled || 0} 本，跳过 ${data.skipped || 0} 本，` +
-        `回传进度 ${data.pushedProgress || 0} 本，回传书 ${data.pushedBooks || 0} 本。`
-      );
-      await S.refreshLibrary();
-      showToast('电脑书架已同步到本机');
+      if (started?.job) remoteStatus(describeRemoteJob(started.job));
+      await pollRemoteJob();
     } catch (error) {
+      setRemoteBusy(false);
       remoteStatus(`同步失败：${error.message}`);
-    } finally {
-      button.disabled = false;
-      button.textContent = original;
     }
   }
 
@@ -1575,9 +1645,13 @@
   }
 
   async function forgetRemote() {
+    if (F.remote.running) {
+      remoteStatus('正在同步，请等待同步完成后再清除连接。');
+      return;
+    }
     try {
       await api('/api/remote', { method: 'DELETE' });
-      F.remote = { link: '', lastSync: 0 };
+      F.remote = { link: '', lastSync: 0, running: false, jobTimer: 0 };
       const input = $('#remoteUrl');
       if (input) input.value = '';
       remoteStatus('已清除连接。本机书架和进度不会被删除。');

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import secrets
 import threading
 import time
 import urllib.error
@@ -23,7 +25,12 @@ CONFIG_FILE = Path(store.DATA_DIR) / "remote.json"
 MAX_BUNDLE = sync.MAX_BUNDLE_BYTES
 USER_AGENT = "ShiyeReader/2.5 remote-sync"
 AUTO_INTERVAL = 180
+# Large books can take many minutes over a Tailscale relay; per-socket reads
+# must not time out while the upload/download is still moving.
+TRANSFER_TIMEOUT = 900
 _sync_lock = threading.Lock()
+_job_lock = threading.RLock()
+_job: dict | None = None
 _auto_thread = None
 _wake_event = threading.Event()
 logger = logging.getLogger("shiye.remote")
@@ -50,6 +57,7 @@ def _request(
     data: bytes | None = None,
     content_type: str = "",
     timeout: int = 30,
+    progress=None,
 ) -> bytes:
     query = "?" + urllib.parse.urlencode({"t": token}) if token else ""
     request = urllib.request.Request(
@@ -63,7 +71,27 @@ def _request(
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+            if progress is None:
+                return response.read()
+            total = 0
+            try:
+                total = int(response.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            chunks: list[bytes] = []
+            received = 0
+            last_report = 0.0
+            while True:
+                chunk = response.read(64 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                received += len(chunk)
+                now = time.monotonic()
+                if total and (now - last_report >= 0.4 or received >= total):
+                    progress(received, total)
+                    last_report = now
+            return b"".join(chunks)
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -92,10 +120,22 @@ def _json(base: str, path: str, token: str, payload=None, timeout=30) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _tighten_config_permissions() -> None:
+    """remote.json contains the access token; keep it readable only by the owner."""
+    if os.name != "posix":
+        return
+    try:
+        if CONFIG_FILE.exists():
+            os.chmod(CONFIG_FILE, 0o600)
+    except OSError:
+        pass
+
+
 def load_config() -> dict:
     data = store.read_json(CONFIG_FILE, {})
     if not isinstance(data, dict):
         return {}
+    _tighten_config_permissions()
     url = str(data.get("url") or "").strip()
     token = str(data.get("token") or "").strip()
     if not url:
@@ -114,6 +154,8 @@ def save_config(base: str, token: str) -> None:
         CONFIG_FILE,
         {"url": base, "token": token, "lastSync": int(time.time())},
     )
+    # On POSIX make it owner-only; older versions left it at 0644.
+    _tighten_config_permissions()
     _wake_event.set()
 
 
@@ -152,6 +194,36 @@ def sync_all(raw_url: str, progress=None) -> dict:
         _sync_lock.release()
 
 
+def _human_size(num: int) -> str:
+    if num >= 1048576:
+        return f"{num / 1048576:.1f}MB"
+    if num >= 1024:
+        return f"{num / 1024:.0f}KB"
+    return f"{num}B"
+
+
+def _progress_payload(
+    book_id: str, local_book: dict, local_stamp: int
+) -> dict | None:
+    progress_data = (
+        local_book.get("progress") if isinstance(local_book.get("progress"), dict) else {}
+    )
+    if not progress_data:
+        return None
+    payload = {
+        "bookId": book_id,
+        "chapter": int(progress_data.get("chapter") or 0),
+        "ratio": float(progress_data.get("ratio") or 0),
+        "updatedAt": sync.progress_timestamp(local_book),
+        "savedAt": local_stamp,
+    }
+    if progress_data.get("block") is not None:
+        payload["block"] = progress_data.get("block")
+    if progress_data.get("anchor"):
+        payload["anchor"] = progress_data.get("anchor")
+    return payload
+
+
 def _sync_all(raw_url: str, progress=None) -> dict:
     base, token = parse_link(raw_url)
 
@@ -165,6 +237,7 @@ def _sync_all(raw_url: str, progress=None) -> dict:
 
     pulled = 0
     skipped = 0
+    pending: list[tuple[str, dict]] = []
     for book_id, remote_book in remote_books.items():
         local_book = local_books.get(book_id)
         local_stamp = _stamp(local_book) if local_book else 0
@@ -174,14 +247,40 @@ def _sync_all(raw_url: str, progress=None) -> dict:
         if local_book and remote_stamp <= local_stamp and remote_notes <= local_notes:
             skipped += 1
             continue
-        report(f"正在同步《{remote_book.get('title') or '未命名'}》…")
+        pending.append((book_id, remote_book))
+
+    for index, (book_id, remote_book) in enumerate(pending, 1):
+        title = remote_book.get("title") or "未命名"
+        count = len(pending)
+        report(f"正在下载《{title}》（{index}/{count}）…")
+
+        def on_download(
+            received: int,
+            total: int,
+            _title: str = title,
+            _index: int = index,
+            _count: int = count,
+        ) -> None:
+            pct = int(received * 100 / total) if total else 0
+            report(
+                f"正在下载《{_title}》（{_index}/{_count}）"
+                f" {pct}% · {_human_size(received)}/{_human_size(total)}"
+            )
+
         try:
-            bundle = _request(base, f"/api/sync/book/{book_id}", token, timeout=180)
+            bundle = _request(
+                base,
+                f"/api/sync/book/{book_id}",
+                token,
+                timeout=TRANSFER_TIMEOUT,
+                progress=on_download if progress else None,
+            )
         except ValueError as exc:
             logger.warning("remote download failed: %s", exc)
             continue
         if not bundle or len(bundle) > MAX_BUNDLE:
             continue
+        report(f"正在写入《{title}》（{index}/{count}）…")
         try:
             sync.import_bundle(bundle)
             pulled += 1
@@ -195,6 +294,7 @@ def _sync_all(raw_url: str, progress=None) -> dict:
         remote_after = _manifest(base, token)
     except ValueError:
         remote_after = remote_books
+    actions: list[tuple[str, dict]] = []
     for book_id, local_book in {item["id"]: item for item in store.list_books()}.items():
         remote_book = remote_after.get(book_id)
         local_stamp = _stamp(local_book)
@@ -202,39 +302,39 @@ def _sync_all(raw_url: str, progress=None) -> dict:
         local_notes = len(store.list_annotations(book_id))
         remote_notes = int(remote_book.get("annotationCount") or 0) if remote_book else -1
         if remote_book is None or local_notes > remote_notes:
-            bundle = sync.export_bundle(book_id)
-            if bundle:
-                try:
-                    _request(
-                        base,
-                        "/api/sync/import",
-                        token,
-                        data=bundle,
-                        content_type="application/zip",
-                        timeout=180,
-                    )
-                    pushed_books += 1
-                except ValueError:
-                    pass
+            actions.append(("book", local_book))
             continue
         if local_stamp <= remote_stamp:
             continue
-        progress_data = (
-            local_book.get("progress") if isinstance(local_book.get("progress"), dict) else {}
-        )
-        if not progress_data:
+        if _progress_payload(book_id, local_book, local_stamp):
+            actions.append(("progress", local_book))
+
+    for index, (kind, local_book) in enumerate(actions, 1):
+        book_id = local_book["id"]
+        title = local_book.get("title") or "未命名"
+        count = len(actions)
+        if kind == "book":
+            report(f"正在回传《{title}》（{index}/{count}）…")
+            bundle = sync.export_bundle(book_id)
+            if not bundle:
+                continue
+            try:
+                _request(
+                    base,
+                    "/api/sync/import",
+                    token,
+                    data=bundle,
+                    content_type="application/zip",
+                    timeout=TRANSFER_TIMEOUT,
+                )
+                pushed_books += 1
+            except ValueError as exc:
+                logger.warning("remote upload failed: %s", exc)
             continue
-        payload = {
-            "bookId": book_id,
-            "chapter": int(progress_data.get("chapter") or 0),
-            "ratio": float(progress_data.get("ratio") or 0),
-            "updatedAt": sync.progress_timestamp(local_book),
-            "savedAt": local_stamp,
-        }
-        if progress_data.get("block") is not None:
-            payload["block"] = progress_data.get("block")
-        if progress_data.get("anchor"):
-            payload["anchor"] = progress_data.get("anchor")
+        payload = _progress_payload(book_id, local_book, _stamp(local_book))
+        if not payload:
+            continue
+        report(f"正在回传进度《{title}》（{index}/{count}）…")
         try:
             _json(base, "/api/sync/progress", token, payload)
             pushed_progress += 1
@@ -253,6 +353,106 @@ def _sync_all(raw_url: str, progress=None) -> dict:
         "link": base + ("?" + urllib.parse.urlencode({"t": token}) if token else ""),
         "lastSync": int(time.time()),
     }
+
+
+def _job_view() -> dict:
+    with _job_lock:
+        if not _job:
+            return {
+                "state": "idle",
+                "message": "",
+                "startedAt": 0,
+                "finishedAt": 0,
+                "result": None,
+                "error": "",
+            }
+        view = dict(_job)
+    if view.get("state") == "running":
+        view["elapsed"] = max(0, int(time.time()) - int(view.get("startedAt") or 0))
+    return view
+
+
+def job_status() -> dict:
+    """Return the current/last manual sync job so the UI can poll progress."""
+    return _job_view()
+
+
+def start_sync_job(raw_url: str, broadcast=None) -> dict:
+    """Start a full sync in the background and return immediately.
+
+    Starting is idempotent while a job is running: the same job snapshot is
+    returned. Each HTTP request that downloads a book can be slow over a relay,
+    so keeping the job server-side means a browser/script timeout no longer
+    interrupts the sync.
+    """
+    global _job
+    parse_link(raw_url)
+    with _job_lock:
+        if _job and _job.get("state") == "running":
+            return _job_view()
+        if _sync_lock.locked():
+            raise ValueError("正在同步，请稍候")
+        job = {
+            "id": secrets.token_hex(4),
+            "state": "running",
+            "message": "正在连接另一台电脑…",
+            "startedAt": int(time.time()),
+            "finishedAt": 0,
+            "result": None,
+            "error": "",
+        }
+        _job = job
+    threading.Thread(
+        target=_run_sync_job,
+        args=(job, raw_url, broadcast),
+        name="shiye-sync-job",
+        daemon=True,
+    ).start()
+    return _job_view()
+
+
+def _run_sync_job(job: dict, raw_url: str, broadcast=None) -> None:
+    def progress(message: str) -> None:
+        with _job_lock:
+            if _job is job:
+                job["message"] = message
+
+    try:
+        result = sync_all(raw_url, progress=progress)
+    except ValueError as exc:
+        with _job_lock:
+            if _job is job:
+                job.update(
+                    state="error",
+                    error=str(exc),
+                    message=str(exc),
+                    finishedAt=int(time.time()),
+                )
+        return
+    except Exception:
+        logger.exception("remote sync job failed")
+        with _job_lock:
+            if _job is job:
+                job.update(
+                    state="error",
+                    error="同步失败，请稍后重试",
+                    message="同步失败，请稍后重试",
+                    finishedAt=int(time.time()),
+                )
+        return
+    with _job_lock:
+        if _job is job:
+            job.update(
+                state="done",
+                result=result,
+                message="同步完成",
+                finishedAt=int(time.time()),
+            )
+    if broadcast and (result.get("pulled") or result.get("pushedBooks")):
+        try:
+            broadcast()
+        except Exception:
+            logger.debug("sync broadcast failed", exc_info=True)
 
 
 def push_progress_all() -> dict:

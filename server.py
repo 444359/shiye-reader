@@ -51,7 +51,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.5.5"
+VERSION = "2.5.6"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -333,6 +333,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._client_is_local():
                     return self._error("只有本机可以查看电脑同步设置", 403)
                 return self._json(remote_sync.load_config())
+            if path == "/api/remote/sync/status":
+                if not self._client_is_local():
+                    return self._error("只有本机可以查看同步状态", 403)
+                return self._json(remote_sync.job_status())
             if path == "/api/lan":
                 return self._lan_info()
             if path == "/api/fonts":
@@ -524,6 +528,21 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self._error(str(exc), 422)
                 return self._json(result)
+            if path == "/api/remote/sync/start":
+                if not self._client_is_local():
+                    return self._error("只有本机可以同步电脑书架", 403)
+                data = self._read_json()
+                if data is None:
+                    return None
+                broadcast = self.server.broadcast
+                try:
+                    job = remote_sync.start_sync_job(
+                        str(data.get("url") or ""),
+                        broadcast=lambda: broadcast("library", {}),
+                    )
+                except ValueError as exc:
+                    return self._error(str(exc), 422)
+                return self._json({"ok": True, "job": job})
             if path == "/api/remote/sync":
                 if not self._client_is_local():
                     return self._error("只有本机可以同步电脑书架", 403)
