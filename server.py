@@ -18,6 +18,7 @@ import queue
 import re
 import secrets
 import socket
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -51,7 +52,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.5.9"
+VERSION = "2.5.10"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -1398,6 +1399,30 @@ def find_existing_reader(start_port: int, span: int = 11) -> tuple[str, dict] | 
     return None
 
 
+def open_browser_url(url: str) -> None:
+    """Open a URL without webbrowser's osascript helper on macOS.
+
+    macOS `webbrowser.open` spawns osascript, which LaunchServices attributes
+    to a .app bundle as its process; when osascript exits ~100ms later the app
+    can be marked dead (appDeath) even while the shell/server are still alive.
+    /usr/bin/open hands the request to LaunchServices cleanly.
+    """
+    if platform.system() == "Darwin":
+        try:
+            subprocess.Popen(
+                ["/usr/bin/open", url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+        except OSError:
+            pass
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="拾页 reader")
     parser.add_argument("--port", type=int, default=8765)
@@ -1422,7 +1447,7 @@ def main() -> None:
             raise SystemExit(2)
         print(f"Reader is already running at {url}")
         if not args.no_browser:
-            webbrowser.open(url)
+            open_browser_url(url)
         return
 
     # Always open the LAN-capable listener so the in-app switch can turn
@@ -1461,7 +1486,7 @@ def main() -> None:
         remote_sync.start_auto_sync(lambda: server.broadcast("library", {}))
     print("Press Ctrl+C to stop.")
     if not args.no_browser:
-        threading.Timer(0.7, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.7, lambda: open_browser_url(url)).start()
     try:
         server.serve_forever(poll_interval=0.4)
     except KeyboardInterrupt:

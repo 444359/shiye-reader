@@ -16,8 +16,8 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyDescription("拾页 · 本地图文阅读器")]
 [assembly: AssemblyProduct("拾页阅读器")]
 [assembly: AssemblyCompany("Shiye")]
-[assembly: AssemblyFileVersion("2.5.9.0")]
-[assembly: AssemblyVersion("2.5.9.0")]
+[assembly: AssemblyFileVersion("2.5.10.0")]
+[assembly: AssemblyVersion("2.5.10.0")]
 
 internal static class Program
 {
@@ -35,6 +35,9 @@ internal static class Program
 
     [DllImport("user32.dll")]
     private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
 
     private static string baseDir;
     private static string dataDir;
@@ -108,7 +111,14 @@ internal static class Program
         IntPtr existingWindow = FindWindow(null, "拾页");
         if (existingWindow != IntPtr.Zero)
         {
-            if (IsIconic(existingWindow)) ShowWindow(existingWindow, 9);
+            if (!IsWindowVisible(existingWindow))
+            {
+                ShowWindow(existingWindow, 5);
+            }
+            else if (IsIconic(existingWindow))
+            {
+                ShowWindow(existingWindow, 9);
+            }
             SetForegroundWindow(existingWindow);
             return;
         }
@@ -346,7 +356,39 @@ internal static class Program
         bool fallback = false;
         bool serverGone = false;
         bool ready = false;
+        bool allowExit = false;
+        bool trayTipShown = false;
         int failures = 0;
+
+        NotifyIcon tray = new NotifyIcon();
+        tray.Icon = form.Icon != null ? form.Icon : SystemIcons.Application;
+        tray.Text = "拾页 · 后台同步中";
+        ContextMenuStrip trayMenu = new ContextMenuStrip();
+        ToolStripMenuItem openMenuItem = new ToolStripMenuItem("打开拾页");
+        ToolStripMenuItem exitMenuItem = new ToolStripMenuItem("退出拾页");
+        trayMenu.Items.Add(openMenuItem);
+        trayMenu.Items.Add(exitMenuItem);
+        tray.ContextMenuStrip = trayMenu;
+
+        Action showWindow = delegate
+        {
+            if (!form.Visible) form.Show();
+            if (form.WindowState == FormWindowState.Minimized)
+            {
+                form.WindowState = FormWindowState.Normal;
+            }
+            form.Activate();
+            form.BringToFront();
+        };
+        openMenuItem.Click += delegate { showWindow(); };
+        tray.DoubleClick += delegate { showWindow(); };
+        exitMenuItem.Click += delegate
+        {
+            allowExit = true;
+            tray.Visible = false;
+            form.Close();
+        };
+        tray.Visible = true;
 
         System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         timer.Interval = 2000;
@@ -363,6 +405,7 @@ internal static class Program
             {
                 Log("health monitor: server stopped, closing window");
                 serverGone = true;
+                allowExit = true;
                 timer.Stop();
                 form.Close();
             }
@@ -385,6 +428,7 @@ internal static class Program
             {
                 Log("WebView2 init failed: " + ex);
                 fallback = true;
+                allowExit = true;
                 ready = false;
                 timer.Stop();
                 try
@@ -397,17 +441,59 @@ internal static class Program
             }
         };
 
-        form.FormClosing += delegate
+        form.FormClosing += delegate(object sender, FormClosingEventArgs e)
         {
+            Log("form closing reason=" + e.CloseReason + " allowExit=" + allowExit + " fallback=" + fallback + " serverGone=" + serverGone);
+            // Closing the window hides the app to the system tray so background
+            // auto-sync keeps running; use tray menu or page "退出阅读器" to quit.
+            if (!allowExit && !fallback && !serverGone && e.CloseReason != CloseReason.WindowsShutDown)
+            {
+                e.Cancel = true;
+                form.Hide();
+                if (!trayTipShown)
+                {
+                    trayTipShown = true;
+                    try
+                    {
+                        tray.ShowBalloonTip(
+                            3000,
+                            "拾页仍在后台运行",
+                            "窗口已收起到托盘，自动同步继续。双击托盘图标重新打开；右键托盘图标可退出。",
+                            ToolTipIcon.Info
+                        );
+                    }
+                    catch
+                    {
+                    }
+                }
+                Log("window hidden to tray");
+                return;
+            }
             timer.Stop();
+            tray.Visible = false;
             if (startedByUs && !fallback && !serverGone)
             {
-                Log("window closing, shutting down server");
+                Log("app exiting, shutting down server");
                 ShutdownServer(url);
             }
         };
 
-        Application.Run(form);
+        try
+        {
+            Application.Run(form);
+        }
+        finally
+        {
+            try
+            {
+                tray.Visible = false;
+                tray.Dispose();
+                trayMenu.Dispose();
+            }
+            catch
+            {
+            }
+        }
         if (fallback)
         {
             Log("fallback to browser app mode");
