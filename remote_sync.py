@@ -156,7 +156,10 @@ def save_config(base: str, token: str) -> None:
     )
     # On POSIX make it owner-only; older versions left it at 0644.
     _tighten_config_permissions()
-    _wake_event.set()
+    # Do not wake the auto-sync loop here: save_config runs at the end of a
+    # full sync, and waking the loop made it immediately grab the sync lock
+    # for push_progress_all(), so clicking "sync again" right away got a
+    # transient "正在同步，请稍候" 422.
 
 
 def forget() -> None:
@@ -390,8 +393,6 @@ def start_sync_job(raw_url: str, broadcast=None) -> dict:
     with _job_lock:
         if _job and _job.get("state") == "running":
             return _job_view()
-        if _sync_lock.locked():
-            raise ValueError("正在同步，请稍候")
         job = {
             "id": secrets.token_hex(4),
             "state": "running",
@@ -418,7 +419,17 @@ def _run_sync_job(job: dict, raw_url: str, broadcast=None) -> None:
                 job["message"] = message
 
     try:
-        result = sync_all(raw_url, progress=progress)
+        deadline = time.time() + 15
+        while True:
+            try:
+                result = sync_all(raw_url, progress=progress)
+                break
+            except ValueError as exc:
+                if "正在同步" in str(exc) and time.time() < deadline:
+                    progress("等待另一项同步完成…")
+                    time.sleep(0.3)
+                    continue
+                raise
     except ValueError as exc:
         with _job_lock:
             if _job is job:

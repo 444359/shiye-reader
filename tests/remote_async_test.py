@@ -158,6 +158,51 @@ def main() -> None:
         _, again = request(base_b, "/api/remote/sync/status")
         check("done status persists", again.get("state") == "done", str(again)[:120])
 
+        # Immediately starting again must not hit the old transient 422 window.
+        restart_status = None
+        try:
+            restart_status, restarted = request(
+                base_b, "/api/remote/sync/start", "POST", {"url": base_a}
+            )
+            restart_job = restarted.get("job") or {}
+            deadline = time.time() + 20
+            while time.time() < deadline and restart_job.get("state") == "running":
+                time.sleep(0.2)
+                _, restart_job = request(base_b, "/api/remote/sync/status")
+            check(
+                "immediate restart works",
+                restart_status == 200 and restart_job.get("state") == "done",
+                str(restart_job)[:160],
+            )
+        except urllib.error.HTTPError as exc:
+            check("immediate restart works", False, f"HTTP {exc.code}")
+
+        # Non-loopback requests must render the 403 HTML page, not crash in
+        # _send_bytes (str vs bytes). Skip if no usable non-loopback address.
+        try:
+            host = socket.gethostbyname(socket.gethostname())
+        except OSError:
+            host = ""
+        if host and not host.startswith("127."):
+            import http.client
+
+            conn = http.client.HTTPConnection(host, port_b, timeout=8)
+            try:
+                conn.request("GET", "/api/health")
+                resp = conn.getresponse()
+                body = resp.read().decode("utf-8", "replace")
+                check(
+                    "non-loopback 403 page renders",
+                    resp.status == 403 and "手机访问未开启" in body,
+                    f"{resp.status} {len(body)} bytes",
+                )
+            except Exception as exc:
+                check("non-loopback 403 page renders", False, repr(exc))
+            finally:
+                conn.close()
+        else:
+            print("SKIP non-loopback 403 page (no non-loopback address)")
+
         if os.name == "posix":
             config_path = data_b / "remote.json"
             os.chmod(config_path, 0o644)

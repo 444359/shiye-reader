@@ -51,7 +51,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.5.6"
+VERSION = "2.5.7"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -160,12 +160,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_bytes(
         self,
-        data: bytes,
+        data: bytes | str,
         content_type: str,
         status: int = 200,
         cache: str = "no-store",
         extra: dict[str, str] | None = None,
     ) -> None:
+        if isinstance(data, str):
+            data = data.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
