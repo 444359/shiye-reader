@@ -640,6 +640,10 @@
     }
   }
 
+  async function refreshStats() {
+    await loadStats();
+  }
+
   function renderStats() {
     const stats = F.stats;
     const strip = $('#statsStrip');
@@ -1817,6 +1821,7 @@
     openHighlight,
     openNotebook,
     onShelf,
+    refreshStats,
     startAmbient,
     stopAmbient,
     setSleep,

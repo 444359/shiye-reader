@@ -52,7 +52,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.5.12"
+VERSION = "2.5.13"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -358,6 +358,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
             if path == "/api/sync/manifest":
                 return self._json(syncmod.manifest(VERSION))
+            if path == "/api/sync/stats":
+                return self._json(stats.export_sync())
 
             match = re.fullmatch(
                 r"/api/sync/book/([0-9]{14}-[0-9a-f]{6})", path
@@ -512,6 +514,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self._error(str(exc), 422)
                 self.server.broadcast("library", {})
                 return self._json(result)
+            if path == "/api/sync/stats":
+                data = self._read_json()
+                if data is None:
+                    return None
+                if not isinstance(data, dict):
+                    return self._error("参数不正确", 400)
+                result = stats.merge_remote(data)
+                if result.get("changed"):
+                    self.server.broadcast("library", {})
+                return self._json(result)
             if path == "/api/sync/import":
                 data = self._read_body(syncmod.MAX_BUNDLE_BYTES)
                 if data is None:
@@ -561,7 +573,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/remote/push":
                 if not self._client_is_local():
                     return self._error("只有本机可以回传进度", 403)
-                return self._json(remote_sync.push_progress_all())
+                result = remote_sync.push_progress_all()
+                if result.get("statsChanged"):
+                    self.server.broadcast("library", {})
+                return self._json(result)
             if path == "/api/import/url":
                 data = self._read_json()
                 if data is None:

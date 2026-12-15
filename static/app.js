@@ -1542,6 +1542,7 @@ function connectLibraryEvents() {
     libraryEvents = new EventSource('/api/events');
     const onChange = () => {
       refreshShelfLive().catch(() => {});
+      window.ShiyeFeatures?.refreshStats?.();
     };
     libraryEvents.addEventListener('progress', onChange);
     libraryEvents.addEventListener('library', onChange);

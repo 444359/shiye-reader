@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import stats
 import store
 import sync
 
@@ -167,6 +168,22 @@ def forget() -> None:
         CONFIG_FILE.unlink()
     except OSError:
         pass
+
+
+def _sync_stats(base: str, token: str, report=None) -> bool:
+    """Two-way merge of per-device reading-day stats.
+
+    Idempotent: each device's daily contribution is merged with max(), so
+    repeated syncs never double count but days/minutes from both computers
+    combine. Returns True when local stats changed.
+    """
+    if report:
+        report("正在同步阅读足迹…")
+    remote = _json(base, "/api/sync/stats", token)
+    merged = stats.merge_remote(remote)
+    local = stats.export_sync()
+    _json(base, "/api/sync/stats", token, local)
+    return bool(merged.get("changed"))
 
 
 def _stamp(book: dict) -> int:
@@ -344,6 +361,12 @@ def _sync_all(raw_url: str, progress=None) -> dict:
         except ValueError:
             pass
 
+    stats_changed = False
+    try:
+        stats_changed = _sync_stats(base, token, report)
+    except ValueError as exc:
+        logger.warning("remote stats sync failed: %s", exc)
+
     save_config(base, token)
     report("同步完成")
     return {
@@ -352,6 +375,7 @@ def _sync_all(raw_url: str, progress=None) -> dict:
         "skipped": skipped,
         "pushedProgress": pushed_progress,
         "pushedBooks": pushed_books,
+        "statsChanged": stats_changed,
         "base": base,
         "link": base + ("?" + urllib.parse.urlencode({"t": token}) if token else ""),
         "lastSync": int(time.time()),
@@ -459,7 +483,9 @@ def _run_sync_job(job: dict, raw_url: str, broadcast=None) -> None:
                 message="同步完成",
                 finishedAt=int(time.time()),
             )
-    if broadcast and (result.get("pulled") or result.get("pushedBooks")):
+    if broadcast and (
+        result.get("pulled") or result.get("pushedBooks") or result.get("statsChanged")
+    ):
         try:
             broadcast()
         except Exception:
@@ -507,7 +533,17 @@ def push_progress_all() -> dict:
                 pushed += 1
             except ValueError:
                 continue
-        return {"ok": True, "pushed": pushed, "configured": True}
+        stats_changed = False
+        try:
+            stats_changed = _sync_stats(base, token)
+        except ValueError:
+            pass
+        return {
+            "ok": True,
+            "pushed": pushed,
+            "configured": True,
+            "statsChanged": stats_changed,
+        }
     finally:
         _sync_lock.release()
 
@@ -532,7 +568,11 @@ def _auto_loop(broadcast=None) -> None:
             if now >= next_full:
                 try:
                     result = sync_all(config["link"])
-                    if broadcast and (result.get("pulled") or result.get("pushedBooks")):
+                    if broadcast and (
+                        result.get("pulled")
+                        or result.get("pushedBooks")
+                        or result.get("statsChanged")
+                    ):
                         broadcast()
                 except ValueError as exc:
                     logger.info("auto sync skipped: %s", exc)
