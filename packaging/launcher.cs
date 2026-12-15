@@ -16,8 +16,8 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyDescription("拾页 · 本地图文阅读器")]
 [assembly: AssemblyProduct("拾页阅读器")]
 [assembly: AssemblyCompany("Shiye")]
-[assembly: AssemblyFileVersion("2.5.13.0")]
-[assembly: AssemblyVersion("2.5.13.0")]
+[assembly: AssemblyFileVersion("2.5.14.0")]
+[assembly: AssemblyVersion("2.5.14.0")]
 
 internal static class Program
 {
@@ -38,6 +38,12 @@ internal static class Program
 
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForSystem();
 
     private static string baseDir;
     private static string dataDir;
@@ -62,6 +68,16 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // Be per-monitor DPI aware before creating any WinForms/WebView2
+        // handles; otherwise Windows bitmap-scales the window at 150%/200%
+        // and WebView2 content looks blurry on 4K displays.
+        try
+        {
+            SetProcessDpiAwarenessContext(new IntPtr(-4)); // PER_MONITOR_AWARE_V2
+        }
+        catch
+        {
+        }
         baseDir = AppDomain.CurrentDomain.BaseDirectory;
         dataDir = Path.Combine(baseDir, "data");
         logPath = Path.Combine(dataDir, "launcher.log");
@@ -321,11 +337,21 @@ internal static class Program
 
     private static void RunApp(string url, bool startedByUs)
     {
+        float scale = 1f;
+        try
+        {
+            uint dpi = GetDpiForSystem();
+            if (dpi >= 96) scale = dpi / 96f;
+        }
+        catch
+        {
+            scale = 1f;
+        }
         Form form = new Form();
         form.Text = "拾页";
-        form.Width = 1280;
-        form.Height = 860;
-        form.MinimumSize = new Size(900, 600);
+        form.AutoScaleMode = AutoScaleMode.None;
+        form.ClientSize = new Size((int)(1120 * scale), (int)(800 * scale));
+        form.MinimumSize = new Size((int)(900 * scale), (int)(600 * scale));
         form.StartPosition = FormStartPosition.CenterScreen;
         form.BackColor = Color.FromArgb(246, 240, 228);
         try

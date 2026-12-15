@@ -114,6 +114,7 @@ def compile_launchers() -> None:
         f"/r:{webview / 'Microsoft.Web.WebView2.Core.dll'}",
         f"/r:{webview / 'Microsoft.Web.WebView2.WinForms.dll'}",
         f"/win32icon:{icon}",
+        f"/win32manifest:{ROOT / 'packaging' / 'app.manifest'}",
     ]
     targets = [
         (STAGE / "拾页.exe", []),
