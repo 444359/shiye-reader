@@ -188,10 +188,17 @@ def main() -> None:
     (contents / "Info.plist").write_text(plist, encoding="utf-8")
     (contents / "PkgInfo").write_text("APPL????", encoding="ascii")
 
-    launcher = (template / "shiye").read_text(encoding="utf-8")
-    launcher_bytes = launcher.replace("\r\n", "\n").encode("ascii")
+    # Native Cocoa + WKWebView universal binary (x86_64 + arm64). It replaces
+    # the old bash launcher so Finder/open gets a real NSApplication lifecycle
+    # (stable Dock reopen, no appDeath/-600, no browser tabs).
+    launcher_bytes = (template / "shiye").read_bytes()
+    if launcher_bytes.startswith(b"#!"):
+        launcher_bytes = launcher_bytes.replace(b"\r\n", b"\n")
+        if not all(b < 128 for b in launcher_bytes):
+            raise SystemExit("shell launcher must be ASCII")
     (macos / "shiye").write_bytes(launcher_bytes)
     os.chmod(macos / "shiye", 0o755)
+    shutil.copy2(template / "shiye.swift", resources / "shiye-shell.swift")
 
     copy_app(resources / "app")
     shutil.copy2(ROOT / "README.md", resources / "README-详细说明.md")

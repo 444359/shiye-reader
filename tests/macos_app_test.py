@@ -32,33 +32,29 @@ def main() -> None:
     launcher = APP / "shiye"
     check("app launcher exists", launcher.is_file())
     data = launcher.read_bytes()
-    check("app launcher ASCII", all(b < 128 for b in data))
-    check("app launcher LF", b"\r\n" not in data)
-    check("app launcher no BOM", not data.startswith(b"\xef\xbb\xbf"))
-    check("app launcher shebang", data.startswith(b"#!/bin/bash\n"))
-    text = data.decode("ascii")
-    check("app launcher bundled runtime path", "Resources/python-runtime.tar.gz" in text or "RES/python-runtime.tar.gz" in text)
-    check("app launcher app support data", "Library/Application Support/Shiye" in text)
-    # Finder-launched bash scripts have no TCC access to ~/Documents; migration
-    # from the old terminal package is documented as a manual one-time step.
-    check("app launcher avoids Documents TCC", "Documents" not in text)
-    check("app launcher do/done balanced", text.count("do\n") + text.count("do ") == text.count("done"))
-    if shutil.which("shellcheck"):
-        result = subprocess.run(
-            ["shellcheck", "-s", "bash", str(launcher)], capture_output=True
-        )
-        check(
-            "app launcher shellcheck",
-            result.returncode == 0,
-            result.stderr.decode("utf-8", "replace")[:200],
-        )
-    else:
-        print("SKIP shellcheck")
+    check("app launcher is Mach-O binary", data[:4] in (b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe"), data[:4].hex())
+    if data[:4] == b"\xca\xfe\xba\xbe":
+        import struct
+
+        arches = struct.unpack(">I", data[4:8])[0]
+        cpu_types = [struct.unpack(">I", data[8 + i * 20 : 12 + i * 20])[0] for i in range(arches)]
+        check("app launcher universal x86_64+arm64", set(cpu_types) == {0x01000007, 0x0100000C}, str([hex(c) for c in cpu_types]))
+    swift_src = APP / "shiye.swift"
+    check("app swift source exists", swift_src.is_file())
+    source = swift_src.read_text(encoding="utf-8") if swift_src.is_file() else ""
+    check("swift uses WKWebView", "WKWebView" in source)
+    check("swift handles reopen", "applicationShouldHandleReopen" in source)
+    check("swift shuts down server", "api/shutdown" in source)
+    check("swift passes --no-browser", "--no-browser" in source)
+    check("swift extracts bundled runtime", "python-runtime.tar.gz" in source)
+    check("swift uses app support data", "Application Support/Shiye" in source)
+    check("swift avoids Documents TCC", "Documents" not in source)
 
     plist = (APP / "Info.plist").read_text(encoding="utf-8")
     check("plist executable", "<key>CFBundleExecutable</key>\n  <string>shiye</string>" in plist)
     check("plist bundle id", "<string>com.shiye.reader</string>" in plist)
     check("plist icon", "<string>icon.icns</string>" in plist)
+    check("plist local networking ATS", "NSAllowsLocalNetworking" in plist)
     short = re.search(
         r"<key>CFBundleShortVersionString</key>\s*<string>([^<]+)</string>", plist
     )
@@ -73,9 +69,12 @@ def main() -> None:
             infos = zf.infolist()
             names = {i.filename for i in infos}
             check("zip unix metadata", {i.create_system for i in infos} == {3})
-            mode = zf.getinfo("拾页.app/Contents/MacOS/shiye").external_attr >> 16
+            launcher_info = zf.getinfo("拾页.app/Contents/MacOS/shiye")
+            mode = launcher_info.external_attr >> 16
             check("zip launcher 755", mode & 0o777 == 0o755, oct(mode))
+            check("zip launcher is binary", zf.read("拾页.app/Contents/MacOS/shiye")[:4] == b"\xca\xfe\xba\xbe")
             check("zip has plist", "拾页.app/Contents/Info.plist" in names)
+            check("zip has shell source", "拾页.app/Contents/Resources/shiye-shell.swift" in names)
             check("zip has icon", "拾页.app/Contents/Resources/icon.icns" in names)
             check(
                 "zip has runtime",

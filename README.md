@@ -29,24 +29,24 @@
 
 ## 下载
 
-不想装 Python：到 [Releases](../../releases/latest) 下载 `shiye-portable-v2.5.10.zip`，解压后双击 `拾页.exe` 即可。内置 Python 运行时，不写注册表、不需要管理员权限。
+不想装 Python：到 [Releases](../../releases/latest) 下载 `shiye-portable-v2.5.11.zip`，解压后双击 `拾页.exe` 即可。内置 Python 运行时，不写注册表、不需要管理员权限。
 
-安卓手机：下载 `shiye-android-v2.5.10.apk` 直接安装。一个 APK 同时包含本机离线阅读和电脑书架客户端；连接电脑时会自动同步书架与进度。
+安卓手机：下载 `shiye-android-v2.5.11.apk` 直接安装。一个 APK 同时包含本机离线阅读和电脑书架客户端；连接电脑时会自动同步书架与进度。
 
-macOS（Apple 芯片推荐）：下载 `shiye-macos-app-v2.5.10.zip`，解压得到 `拾页.app`，拖到「应用程序」后双击即可；带应用图标、不会打开终端窗口，内置 Python 3.12 运行时，不需要另装 Python。Intel Mac 可下载 `shiye-macos-v2.5.10.zip` 源码运行包（需要 Python 3.10+，解压后双击 `启动拾页.command`）。也可以只把 Windows 上导出的 EPUB 拷到 Mac，用「图书」离线读。
+macOS（Apple 芯片推荐）：下载 `shiye-macos-app-v2.5.11.zip`，解压得到 `拾页.app`，拖到「应用程序」后双击即可；带应用图标、不会打开终端窗口，内置 Python 3.12 运行时，不需要另装 Python。Intel Mac 可下载 `shiye-macos-v2.5.11.zip` 源码运行包（需要 Python 3.10+，解压后双击 `启动拾页.command`）。也可以只把 Windows 上导出的 EPUB 拷到 Mac，用「图书」离线读。
 
 ## 启动
 
 ### 方式一：免安装便携版（推荐给不装 Python 的人）
 
-1. 下载 `shiye-portable-v2.5.10.zip`，解压出「拾页-便携版」文件夹
+1. 下载 `shiye-portable-v2.5.11.zip`，解压出「拾页-便携版」文件夹
 2. 把解压出的文件夹放到桌面或任意目录
 3. 双击 **`拾页.exe`**（或桌面「拾页阅读器」快捷方式）
 
 `拾页.exe` 现在是一个完整的 Windows 桌面应用：双击后打开带「拾页」图标和标题的独立窗口（WebView2 内嵌界面，没有浏览器地址栏和标签页），自动启动本地服务并显示书架；再次双击会激活已有窗口。关闭窗口时会收起到系统托盘，本地服务继续运行、自动同步不中断；双击托盘图标重新打开，右键托盘图标选择「退出拾页」或点书架「退出阅读器」才会退出并停止本地服务。内置 Python 运行时，**不需要安装 Python、不需要管理员权限、不写注册表**。书架、笔记、图片都在程序旁边的 `data\` 里；整个文件夹复制走就是完整备份。
 
 - 手机 / 远程阅读：打开任意一本书 →「Aa 设置 → 手机 / 远程阅读」→ 打开开关，再复制带令牌的链接。
-- 文件约 12 MB，校验值在 Release 的 `shiye-portable-v2.5.10.sha256.txt`
+- 文件约 12 MB，校验值在 Release 的 `shiye-portable-v2.5.11.sha256.txt`
 - 未签名 exe 首次运行可能触发 Windows SmartScreen：点「更多信息 → 仍要运行」
 - 不要只把 `拾页.exe` 单独复制出去，它需要旁边的 `app\`、`python\`、`webview2\` 文件夹
 
@@ -79,7 +79,7 @@ python server.py --open --lan    :: 直接打开手机访问（等价于把开�
 
 ## 安卓 App
 
-`shiye-android-v2.5.10.apk` 支持 Android 7.0 及以上（arm64 手机；模拟器可用 x86_64）。安装后是同一个 App 里的两种模式：
+`shiye-android-v2.5.11.apk` 支持 Android 7.0 及以上（arm64 手机；模拟器可用 x86_64）。安装后是同一个 App 里的两种模式：
 
 - **本机书架**：书、图片、字体、摘录、阅读进度都保存在手机的 App 私有目录，不需要电脑。支持 EPUB、PDF、MOBI / AZW3、CBZ、TXT / Markdown、DOCX、FB2、RTF、MHT、HTML、ZIP / TAR 和单文件导入；字体可在「Aa 设置 → 自定义字体」上传。
 - **连接电脑**：电脑打开「Aa 设置 → 手机 / 远程阅读」开关，复制带 `?t=` 的链接，填到手机 App 里，点「连接并同步」。手机和电脑需要在同一个 Wi-Fi，或同一个 Tailscale 网络。
@@ -90,7 +90,7 @@ python server.py --open --lan    :: 直接打开手机访问（等价于把开�
 - **朗读**：使用手机系统的中文语音引擎。若点朗读提示「系统语音引擎不可用」，在系统设置里安装中文 TTS 语音包即可。
 - **数据位置**：`/data/data/com.shiye.reader/files/data/`（卸载 App 会一起删除；重要数据请保留电脑上的副本）。
 
-电脑端需要 v2.5.10 或更新版本才能使用开关和同步接口；旧版电脑端只能用手机浏览器阅读，不能同步。
+电脑端需要 v2.5.11 或更新版本才能使用开关和同步接口；旧版电脑端只能用手机浏览器阅读，不能同步。
 
 构建安卓包（开发者）：需要 JDK 17、Android SDK 35、Gradle 8.11.1 和 Python 3.12。默认用 PATH 里的 `python`；如果命令行找不到，先设置 `SHIYE_PYTHON` 指向 Python 3.12：
 
@@ -106,21 +106,21 @@ APK 在 `android/app/build/outputs/apk/release/app-release.apk`。`android/` 只
 
 ### 应用版（推荐，Apple 芯片）
 
-下载 `shiye-macos-app-v2.5.10.zip`，用 macOS 自带 `unzip` 解压得到 `拾页.app`：
+下载 `shiye-macos-app-v2.5.11.zip`，用 macOS 自带 `unzip` 解压得到 `拾页.app`：
 
 1. 把 `拾页.app` 拖到「应用程序」（或 `~/Applications`）
 2. 双击运行。首次若提示「无法验证开发者」，右键 `拾页.app` →「打开」→ 再点「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/拾页.app`
-3. 应用不会打开终端窗口，带 Dock 图标，自动在默认浏览器打开书架；在书架点「退出阅读器」或 Dock 右键退出即可停止服务
+3. 应用不会打开终端窗口，带 Dock 图标，弹出独立原生窗口（Cocoa + WKWebView，没有浏览器地址栏和标签页）；关闭窗口时程序留在 Dock、服务与自动同步继续，点 Dock 图标可重新显示；按 Cmd+Q 或点书架「退出阅读器」退出并停止服务
 4. 内置 Apple 芯片 Python 3.12 运行时，首次启动自动解压到 `~/Library/Application Support/Shiye/runtime/`；数据保存在 `~/Library/Application Support/Shiye/data/`
 5. 从旧终端包迁移：如果你之前用 `~/Documents/拾页-macOS` 并想沿用旧书、进度、摘录和 `remote.json` 同步配置，首次启动前在终端执行一次 `mkdir -p "$HOME/Library/Application Support/Shiye" && cp -R "$HOME/Documents/拾页-macOS/data" "$HOME/Library/Application Support/Shiye/"`（Finder 启动的未签名应用受 macOS TCC 限制，不能自动读取「文稿」目录）；全新使用直接双击即可
 6. Intel Mac 如无法使用内置运行时，会自动回退本机已装的 Python 3.10+；也可以使用下面的源码运行包
 
 ### 源码运行包（Intel / 备用）
 
-下载 `shiye-macos-v2.5.10.zip`，解压后得到「拾页-macOS」文件夹：
+下载 `shiye-macos-v2.5.11.zip`，解压后得到「拾页-macOS」文件夹：
 
 1. 先安装 Python 3.10+（推荐 3.12）：https://www.python.org/downloads/macos/ （macOS 通常不自带可用的 Python 3）；已装 Homebrew 时也可以 `brew install python@3.12`，启动脚本会自动找到它，不需要手工建软链
-2. 推荐在终端执行 `unzip shiye-macos-v2.5.10.zip`；Finder 解压可能丢失执行位，双击没反应就先 `chmod +x 启动拾页.command`
+2. 推荐在终端执行 `unzip shiye-macos-v2.5.11.zip`；Finder 解压可能丢失执行位，双击没反应就先 `chmod +x 启动拾页.command`
 3. 双击 `启动拾页.command`。如果提示「无法验证开发者」，右键 →「打开」→ 再点「打开」，或执行 `xattr -d com.apple.quarantine 启动拾页.command`
 4. 终端窗口会保持运行并自动打开浏览器书架；关掉终端窗口就会停止服务
 5. 实际使用的 Python 路径和版本会写进 `data/launcher-mac.log`
