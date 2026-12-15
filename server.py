@@ -51,7 +51,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.5.8"
+VERSION = "2.5.9"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -1365,9 +1365,26 @@ def data_dir_size() -> int:
     return total
 
 
+def _port_open(port: int, timeout: float = 0.05) -> bool:
+    """Cheap TCP probe so scanning closed ports does not cost 0.3s each."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+    except OSError:
+        return False
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
 def find_existing_reader(start_port: int, span: int = 11) -> tuple[str, dict] | None:
     """Return (url, health payload) of an already-running 拾页 instance."""
     for port in range(start_port, start_port + span):
+        if not _port_open(port):
+            continue
         url = f"http://127.0.0.1:{port}/api/health"
         try:
             with urllib.request.urlopen(url, timeout=0.3) as resp:

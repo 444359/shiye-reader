@@ -102,12 +102,18 @@ def compile_launchers() -> None:
         raise RuntimeError("packaging/launcher.cs missing")
     bom_source = CACHE / "launcher_bom.cs"
     bom_source.write_text(source.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    webview = ROOT / "packaging" / "webview2"
+    icon = ROOT / "packaging" / "shiye.ico"
     base_cmd = [
         str(csc),
         "/nologo",
         "/target:winexe",
         "/platform:anycpu",
         "/r:System.Windows.Forms.dll",
+        "/r:System.Drawing.dll",
+        f"/r:{webview / 'Microsoft.Web.WebView2.Core.dll'}",
+        f"/r:{webview / 'Microsoft.Web.WebView2.WinForms.dll'}",
+        f"/win32icon:{icon}",
     ]
     targets = [
         (STAGE / "拾页.exe", []),
@@ -193,6 +199,8 @@ def build() -> None:
     if (ROOT / "vendor").is_dir():
         shutil.copytree(ROOT / "vendor", app_dir / "vendor")
     shutil.copy2(ROOT / "README.md", STAGE / "README-详细说明.md")
+    shutil.copytree(ROOT / "packaging" / "webview2", STAGE / "webview2")
+    shutil.copy2(ROOT / "packaging" / "shiye.ico", STAGE / "shiye.ico")
 
     extract_python(py_zip, STAGE / "python")
     compile_launchers()

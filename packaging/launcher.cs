@@ -1,88 +1,222 @@
 using System;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+[assembly: AssemblyTitle("拾页")]
+[assembly: AssemblyDescription("拾页 · 本地图文阅读器")]
+[assembly: AssemblyProduct("拾页阅读器")]
+[assembly: AssemblyCompany("Shiye")]
+[assembly: AssemblyFileVersion("2.5.9.0")]
+[assembly: AssemblyVersion("2.5.9.0")]
 
 internal static class Program
 {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetDllDirectory(string lpPathName);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    private static string baseDir;
+    private static string dataDir;
+    private static string logPath;
+
+    private static void Log(string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(dataDir);
+            File.AppendAllText(
+                logPath,
+                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + message + "\r\n",
+                Encoding.UTF8
+            );
+        }
+        catch
+        {
+        }
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
-        string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        string dataDir = Path.Combine(baseDir, "data");
-        string logPath = Path.Combine(dataDir, "launcher.log");
-        Action<string> Log = delegate(string message)
+        baseDir = AppDomain.CurrentDomain.BaseDirectory;
+        dataDir = Path.Combine(baseDir, "data");
+        logPath = Path.Combine(dataDir, "launcher.log");
+
+        bool noBrowser = false;
+        bool lan = false;
+        foreach (string arg in args)
+        {
+            if (arg == "--no-browser") noBrowser = true;
+            if (arg == "--lan") lan = true;
+        }
+        Log("launcher start, args=" + string.Join(" ", args));
+
+        string webviewDir = Path.Combine(baseDir, "webview2");
+        AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e)
         {
             try
             {
-                Directory.CreateDirectory(dataDir);
-                File.AppendAllText(
-                    logPath,
-                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + message + "\r\n",
-                    Encoding.UTF8
-                );
+                string shortName = new AssemblyName(e.Name).Name;
+                string candidate = Path.Combine(webviewDir, shortName + ".dll");
+                if (File.Exists(candidate))
+                {
+                    return Assembly.LoadFrom(candidate);
+                }
             }
             catch
             {
             }
+            return null;
         };
-        Log("launcher start, args=" + string.Join(" ", args));
-        string python = Path.Combine(baseDir, "python", "pythonw.exe");
-        if (!File.Exists(python))
+
+        string url = "";
+        bool startedByUs = false;
+        string error = "";
+        if (!EnsureServer(lan, out url, out startedByUs, out error))
         {
-            python = Path.Combine(baseDir, "python", "python.exe");
-        }
-        if (!File.Exists(python))
-        {
-            Log("bundled python missing");
-            MessageBox.Show(
-                "便携包里缺少 Python 运行库。请重新下载完整的压缩包，不要只复制单个 exe。",
-                "拾页",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error
-            );
+            Log("start failed: " + error);
+            MessageBox.Show(error, "拾页", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        Log("python=" + python);
+        Log("server ready at " + url + ", startedByUs=" + startedByUs);
+        if (noBrowser)
+        {
+            return;
+        }
 
-        string server = Path.Combine(baseDir, "app", "server.py");
+        IntPtr existingWindow = FindWindow(null, "拾页");
+        if (existingWindow != IntPtr.Zero)
+        {
+            if (IsIconic(existingWindow)) ShowWindow(existingWindow, 9);
+            SetForegroundWindow(existingWindow);
+            return;
+        }
+
+        try
+        {
+            SetDllDirectory(webviewDir);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            RunApp(url, startedByUs);
+        }
+        catch (Exception ex)
+        {
+            Log("app window failed: " + ex);
+            OpenInBrowser(url);
+        }
+    }
+
+    private static bool IsReader(string url)
+    {
+        try
+        {
+            HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url + "api/health");
+            request.Proxy = null;
+            request.Method = "GET";
+            request.Timeout = 600;
+            request.ReadWriteTimeout = 600;
+            using (WebResponse response = request.GetResponse())
+            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+            {
+                string text = reader.ReadToEnd();
+                return text.IndexOf("shiye", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsPortOpen(string host, int port, int timeoutMs)
+    {
+        TcpClient client = null;
+        try
+        {
+            client = new TcpClient();
+            IAsyncResult ar = client.BeginConnect(host, port, null, null);
+            if (!ar.AsyncWaitHandle.WaitOne(timeoutMs, false))
+            {
+                client.Close();
+                return false;
+            }
+            client.EndConnect(ar);
+            client.Close();
+            return true;
+        }
+        catch
+        {
+            try
+            {
+                if (client != null) client.Close();
+            }
+            catch
+            {
+            }
+            return false;
+        }
+    }
+
+    private static string FindExistingReader()
+    {
+        for (int port = 8765; port <= 8775; port++)
+        {
+            if (!IsPortOpen("127.0.0.1", port, 80)) continue;
+            string url = "http://127.0.0.1:" + port + "/";
+            if (IsReader(url)) return url;
+        }
+        return "";
+    }
+
+    private static bool EnsureServer(bool lan, out string url, out bool startedByUs, out string error)
+    {
+        url = "";
+        startedByUs = false;
+        error = "";
+        string existing = FindExistingReader();
+        if (existing != "")
+        {
+            url = existing;
+            return true;
+        }
+
+        string python = Path.Combine(baseDir, @"python\pythonw.exe");
+        if (!File.Exists(python)) python = Path.Combine(baseDir, @"python\python.exe");
+        if (!File.Exists(python))
+        {
+            error = "便携包里缺少 Python 运行库。请重新下载完整的压缩包，不要只复制单个 exe。";
+            return false;
+        }
+        string server = Path.Combine(baseDir, @"app\server.py");
         if (!File.Exists(server))
         {
-            Log("server.py missing");
-            MessageBox.Show(
-                "便携包里缺少 app\\server.py。请重新下载完整的压缩包。",
-                "拾页",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error
-            );
-            return;
+            error = "便携包里缺少 app\\server.py。请重新下载完整的压缩包。";
+            return false;
         }
 
-#if LAN
-        string arguments = "\"" + server + "\" --open --lan";
-        string failMessage =
-            "手机阅读启动失败。\n\n如果本机阅读器已经在运行，请先在书架点「退出阅读器」，再重新双击本文件。";
-#else
-        string arguments = "\"" + server + "\" --open";
-        string failMessage =
-            "阅读器启动失败。\n\n请查看 data\\reader.log，或使用带命令行窗口的版本排查。";
-#endif
-
-        StringBuilder extra = new StringBuilder();
-        foreach (string arg in args)
-        {
-            extra.Append(' ');
-            if (arg.IndexOf(' ') >= 0)
-            {
-                extra.Append('"').Append(arg.Replace("\"", "\\\"")).Append('"');
-            }
-            else
-            {
-                extra.Append(arg);
-            }
-        }
-        arguments += extra.ToString();
+        string arguments = "\"" + server + "\" --no-browser";
+        if (lan) arguments += " --lan";
 
         ProcessStartInfo info = new ProcessStartInfo();
         info.FileName = python;
@@ -94,23 +228,239 @@ internal static class Program
         info.EnvironmentVariables["PYTHONUTF8"] = "1";
         Log("starting: " + arguments);
 
+        Process process = null;
         try
         {
-            Process process = Process.Start(info);
+            process = Process.Start(info);
             Log("started pid=" + (process == null ? "null" : process.Id.ToString()));
-            if (process != null && process.WaitForExit(1800))
-            {
-                Log("exited early, code=" + process.ExitCode);
-                if (process.ExitCode != 0)
-                {
-                    MessageBox.Show(failMessage, "拾页", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
-            }
         }
         catch (Exception ex)
         {
-            Log("exception: " + ex);
-            MessageBox.Show("启动失败：" + ex.Message, "拾页", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            error = "启动失败：" + ex.Message;
+            return false;
+        }
+
+        Stopwatch watch = Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < 25000)
+        {
+            string found = FindExistingReader();
+            if (found != "")
+            {
+                url = found;
+                startedByUs = true;
+                return true;
+            }
+            if (process != null && process.HasExited)
+            {
+                Log("server exited early, code=" + process.ExitCode);
+                found = FindExistingReader();
+                if (found != "")
+                {
+                    url = found;
+                    startedByUs = true;
+                    return true;
+                }
+                if (process.ExitCode == 0)
+                {
+                    error = "阅读器未能启动（端口可能被占用）。请查看 data\\reader.log。";
+                }
+                else
+                {
+                    error = "阅读器启动失败。请查看 data\\reader.log，或使用启动阅读器.cmd 排查。";
+                }
+                return false;
+            }
+            Thread.Sleep(200);
+        }
+        error = "阅读器启动超时。请查看 data\\reader.log。";
+        Log("server start timeout");
+        try
+        {
+            if (process != null && !process.HasExited) process.Kill();
+        }
+        catch
+        {
+        }
+        return false;
+    }
+
+    private static void ShutdownServer(string url)
+    {
+        try
+        {
+            HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url + "api/shutdown");
+            request.Proxy = null;
+            request.Method = "POST";
+            request.ContentType = "application/json";
+            request.Timeout = 1200;
+            request.ReadWriteTimeout = 1200;
+            byte[] body = Encoding.UTF8.GetBytes("{}");
+            request.ContentLength = body.Length;
+            using (Stream stream = request.GetRequestStream())
+            {
+                stream.Write(body, 0, body.Length);
+            }
+            using (WebResponse response = request.GetResponse())
+            {
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void RunApp(string url, bool startedByUs)
+    {
+        Form form = new Form();
+        form.Text = "拾页";
+        form.Width = 1280;
+        form.Height = 860;
+        form.MinimumSize = new Size(900, 600);
+        form.StartPosition = FormStartPosition.CenterScreen;
+        form.BackColor = Color.FromArgb(246, 240, 228);
+        try
+        {
+            form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        }
+        catch
+        {
+            try
+            {
+                string ico = Path.Combine(baseDir, "shiye.ico");
+                if (File.Exists(ico)) form.Icon = new Icon(ico);
+            }
+            catch
+            {
+            }
+        }
+
+        WebView2 view = new WebView2();
+        view.Dock = DockStyle.Fill;
+        form.Controls.Add(view);
+
+        string userDataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Shiye",
+            "WebView2"
+        );
+        bool fallback = false;
+        bool serverGone = false;
+        bool ready = false;
+        int failures = 0;
+
+        System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        timer.Interval = 2000;
+        timer.Tick += delegate
+        {
+            if (!ready) return;
+            if (IsReader(url))
+            {
+                failures = 0;
+                return;
+            }
+            failures++;
+            if (failures >= 2)
+            {
+                Log("health monitor: server stopped, closing window");
+                serverGone = true;
+                timer.Stop();
+                form.Close();
+            }
+        };
+
+        form.Shown += async (sender, shownArgs) =>
+        {
+            try
+            {
+                Directory.CreateDirectory(userDataDir);
+                CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, userDataDir, null);
+                await view.EnsureCoreWebView2Async(env);
+                view.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                view.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                view.CoreWebView2.Navigate(url);
+                ready = true;
+                timer.Start();
+            }
+            catch (Exception ex)
+            {
+                Log("WebView2 init failed: " + ex);
+                fallback = true;
+                ready = false;
+                timer.Stop();
+                try
+                {
+                    form.Close();
+                }
+                catch
+                {
+                }
+            }
+        };
+
+        form.FormClosing += delegate
+        {
+            timer.Stop();
+            if (startedByUs && !fallback && !serverGone)
+            {
+                Log("window closing, shutting down server");
+                ShutdownServer(url);
+            }
+        };
+
+        Application.Run(form);
+        if (fallback)
+        {
+            Log("fallback to browser app mode");
+            OpenInBrowser(url);
+        }
+    }
+
+    private static string FirstExisting(string[] paths)
+    {
+        foreach (string path in paths)
+        {
+            if (File.Exists(path)) return path;
+        }
+        return "";
+    }
+
+    private static void OpenInBrowser(string url)
+    {
+        try
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            string edge = FirstExisting(new string[]
+            {
+                Path.Combine(pf86, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(pf, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(local, @"Microsoft\Edge\Application\msedge.exe")
+            });
+            if (edge != "")
+            {
+                string profile = Path.Combine(local, @"Shiye\app-window");
+                Process.Start(edge, "--user-data-dir=\"" + profile + "\" --no-first-run --no-default-browser-check --new-window --app=" + url + " --start-maximized");
+                return;
+            }
+            string chrome = FirstExisting(new string[]
+            {
+                Path.Combine(pf, @"Google\Chrome\Application\chrome.exe"),
+                Path.Combine(pf86, @"Google\Chrome\Application\chrome.exe"),
+                Path.Combine(local, @"Google\Chrome\Application\chrome.exe")
+            });
+            if (chrome != "")
+            {
+                string profile = Path.Combine(local, @"Shiye\chrome-app");
+                Process.Start(chrome, "--user-data-dir=\"" + profile + "\" --no-first-run --no-default-browser-check --new-window --app=" + url + " --start-maximized");
+                return;
+            }
+            Process.Start(url);
+        }
+        catch (Exception ex)
+        {
+            Log("open browser failed: " + ex);
+            MessageBox.Show("无法打开阅读界面：" + ex.Message, "拾页", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 }

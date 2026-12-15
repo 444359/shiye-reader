@@ -1,4 +1,4 @@
-拾页 · macOS 应用程序版 v2.5.8
+拾页 · macOS 应用程序版 v2.5.9
 ================================
 
 这是一个标准的 macOS 应用「拾页.app」：带应用图标，双击即可启动，
@@ -8,7 +8,7 @@
 一、安装
 --------
 1. 用 macOS 自带 unzip 解压（推荐，会保留执行权限）：
-     unzip shiye-macos-app-v2.5.8.zip -d ~/Downloads
+     unzip shiye-macos-app-v2.5.9.zip -d ~/Downloads
 2. 把「拾页.app」拖到「应用程序」文件夹（或 ~/Applications）。
 3. 首次打开：
    - 直接双击。如果提示「无法验证开发者」：
@@ -56,7 +56,7 @@
   右键 →「打开」；或 xattr -dr com.apple.quarantine 拾页.app。
 * 确认服务版本：
   curl http://127.0.0.1:8765/api/health
-  返回 version 应为 2.5.8。
+  返回 version 应为 2.5.9。
 
 拾页只把书、进度和笔记保存在本机，不上传任何服务器；电脑同步只走
 同一 Wi-Fi 或 Tailscale 内网。
