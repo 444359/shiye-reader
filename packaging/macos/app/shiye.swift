@@ -8,11 +8,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     var logHandle: FileHandle?
     var isTerminating = false
     var starting = false
+    var activePort = 0
 
-    let port = 8765
-    let baseURL = URL(string: "http://127.0.0.1:8765/")!
-    let healthURL = URL(string: "http://127.0.0.1:8765/api/health")!
-    let shutdownURL = URL(string: "http://127.0.0.1:8765/api/shutdown")!
+    let portMin = 8765
+    let portMax = 8775
+
+    var baseURL: URL { URL(string: "http://127.0.0.1:\(activePort)/")! }
 
     var supportDir: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -42,12 +43,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if isTerminating { return .terminateNow }
         isTerminating = true
-        var req = URLRequest(url: shutdownURL)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 1.5
-        let sem = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
-        _ = sem.wait(timeout: .now() + 2.0)
+        var port = activePort
+        if port == 0 { port = findExistingShiye() ?? 0 }
+        if port != 0, let url = URL(string: "http://127.0.0.1:\(port)/api/shutdown") {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 1.5
+            let sem = DispatchSemaphore(value: 0)
+            URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
+            _ = sem.wait(timeout: .now() + 2.0)
+        }
         if let p = serverProcess {
             let deadline = Date().addingTimeInterval(2.0)
             while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
@@ -119,24 +124,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         if webView.url == nil { ensureServerAndLoad() } else { webView.reload() }
     }
 
-    // MARK: - server
-    func healthOK(timeout: TimeInterval = 1.0) -> Bool {
+    // MARK: - server discovery
+    func checkHealth(port: Int, timeout: TimeInterval = 0.5) -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/api/health") else { return false }
         var ok = false
         let sem = DispatchSemaphore(value: 0)
-        var req = URLRequest(url: healthURL)
+        var req = URLRequest(url: url)
         req.timeoutInterval = timeout
         req.cachePolicy = .reloadIgnoringLocalCacheData
         URLSession.shared.dataTask(with: req) { data, resp, _ in
             if let http = resp as? HTTPURLResponse, http.statusCode == 200,
                let d = data,
-               let s = String(data: d, encoding: .utf8),
-               s.contains("\"app\"") {
+               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let app = obj["app"] as? String, app == "shiye" {
                 ok = true
             }
             sem.signal()
         }.resume()
-        _ = sem.wait(timeout: .now() + timeout + 0.5)
+        _ = sem.wait(timeout: .now() + timeout + 0.3)
         return ok
+    }
+
+    func findExistingShiye() -> Int? {
+        for p in portMin...portMax where checkHealth(port: p, timeout: 0.3) {
+            return p
+        }
+        return nil
     }
 
     func ensureServerAndLoad() {
@@ -144,15 +157,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         starting = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            if self.healthOK() {
-                DispatchQueue.main.async { self.starting = false; self.loadPage() }
+            if let p = self.findExistingShiye() {
+                DispatchQueue.main.async { self.activePort = p; self.starting = false; self.loadPage() }
                 return
             }
             self.launchServer()
             let deadline = Date().addingTimeInterval(30)
             while Date() < deadline {
-                if self.healthOK(timeout: 0.6) {
-                    DispatchQueue.main.async { self.starting = false; self.loadPage() }
+                if let p = self.findExistingShiye() {
+                    DispatchQueue.main.async { self.activePort = p; self.starting = false; self.loadPage() }
                     return
                 }
                 Thread.sleep(forTimeInterval: 0.3)
@@ -161,13 +174,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 self.starting = false
                 let alert = NSAlert()
                 alert.messageText = "拾页无法启动"
-                alert.informativeText = "内置服务未在 30 秒内就绪，请查看 ~/Library/Application Support/Shiye/data/app-launch.log"
+                alert.informativeText = "内置服务未在 30 秒内就绪（端口 \(self.portMin)-\(self.portMax)），请查看 ~/Library/Application Support/Shiye/data/app-launch.log"
                 alert.runModal()
             }
         }
     }
 
     func loadPage() {
+        if activePort == 0 { ensureServerAndLoad(); return }
         if webView.url == nil {
             webView.load(URLRequest(url: baseURL))
         } else {
@@ -219,7 +233,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 guard let self = self else { return }
                 self.serverProcess = nil
                 if !self.isTerminating {
-                    // server was stopped from inside the page ("退出阅读器")
                     NSApp.terminate(nil)
                 }
             }

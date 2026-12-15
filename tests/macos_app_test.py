@@ -46,6 +46,10 @@ def main() -> None:
     check("swift handles reopen", "applicationShouldHandleReopen" in source)
     check("swift shuts down server", "api/shutdown" in source)
     check("swift passes --no-browser", "--no-browser" in source)
+    check(
+        "swift scans dynamic port range",
+        "portMin = 8765" in source and "portMax = 8775" in source and "findExistingShiye" in source,
+    )
     check("swift extracts bundled runtime", "python-runtime.tar.gz" in source)
     check("swift uses app support data", "Application Support/Shiye" in source)
     check("swift avoids Documents TCC", "Documents" not in source)
