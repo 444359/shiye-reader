@@ -1,0 +1,62 @@
+拾页 · macOS 应用程序版 v2.5.8
+================================
+
+这是一个标准的 macOS 应用「拾页.app」：带应用图标，双击即可启动，
+不打开终端窗口，也不需要先安装 Python（Apple 芯片内置 Python 3.12
+运行时；Intel 芯片会自动使用本机已装的 Python 3.10+）。
+
+一、安装
+--------
+1. 用 macOS 自带 unzip 解压（推荐，会保留执行权限）：
+     unzip shiye-macos-app-v2.5.8.zip -d ~/Downloads
+2. 把「拾页.app」拖到「应用程序」文件夹（或 ~/Applications）。
+3. 首次打开：
+   - 直接双击。如果提示「无法验证开发者」：
+     右键点击「拾页.app」→「打开」→ 再点「打开」；
+     或在终端执行：
+       xattr -dr com.apple.quarantine /Applications/拾页.app
+   - 未签名应用首次启动比普通 App 慢一点，属于正常现象。
+
+二、启动后的行为
+----------------
+- 应用在后台启动本地阅读服务（默认端口 8765），并自动用默认浏览器
+  打开书架页面。
+- Dock 里会显示「拾页」应用图标；阅读界面在浏览器中。
+- 关闭浏览器页面不会停止服务；退出应用请点书架右下角「退出阅读器」，
+  或者用 Dock 图标右键 →「退出」。退出后本地服务停止。
+- 应用的数据保存在：
+    ~/Library/Application Support/Shiye/data/
+- 如果你之前使用旧版终端包（~/Documents/拾页-macOS）并想沿用旧书、进度、
+  摘录和 remote.json 同步配置，首次启动前在「终端」执行一次：
+    mkdir -p "$HOME/Library/Application Support/Shiye"
+    cp -R "$HOME/Documents/拾页-macOS/data" "$HOME/Library/Application Support/Shiye/"
+  然后再双击「拾页.app」。说明：从 Finder 启动的未签名应用受 macOS TCC
+  限制，无法自动读取「文稿」目录，因此这一步需要手动做一次；做一次之后
+  以后升级/启动都不用再复制。全新使用则不需要这一步，直接双击即可。
+- 内置 Python 运行时首次启动会在以下目录解压（约 20MB，只需一次）：
+    ~/Library/Application Support/Shiye/runtime/
+- 启动日志：
+    ~/Library/Application Support/Shiye/data/launcher-mac.log
+    ~/Library/Application Support/Shiye/data/app-launch.log
+
+三、自动同步
+------------
+- 升级前 Mac 已连接 Windows 的，data/remote.json 会自动迁移过去，
+  自动同步继续生效（启动约 6 秒后、每 3 分钟、关闭书/切后台时）。
+- 也可在书架点「电脑同步」重新粘贴另一台电脑的带 ?t= 链接。
+- remote.json 权限为 600（仅当前用户可读）。
+
+四、常见问题
+------------
+* 双击后没有反应：
+  看 ~/Library/Application Support/Shiye/data/launcher-mac.log 和
+  app-launch.log；确认没有旧的拾页服务占用 8765（旧服务会直接复用
+  旧实例，不会启动新的）。
+* 提示无法验证开发者：
+  右键 →「打开」；或 xattr -dr com.apple.quarantine 拾页.app。
+* 确认服务版本：
+  curl http://127.0.0.1:8765/api/health
+  返回 version 应为 2.5.8。
+
+拾页只把书、进度和笔记保存在本机，不上传任何服务器；电脑同步只走
+同一 Wi-Fi 或 Tailscale 内网。

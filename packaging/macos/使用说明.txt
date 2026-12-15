@@ -1,7 +1,13 @@
-拾页 · macOS 版 v2.5.7
+拾页 · macOS 版 v2.5.8
 =====================
 
-这是拾页的 macOS 源码运行包。阅读界面、书架、拾页本、手机访问等功能与 Windows 便携版相同。
+这是拾页的 macOS 源码运行包（需要 Python 3.10+）。日常使用推荐下载应用版
+shiye-macos-app-v2.5.8.zip（拾页.app，双击即用，无需另装 Python）。
+如果要从这个源码包迁移到「拾页.app」：先在终端执行一次
+  mkdir -p "$HOME/Library/Application Support/Shiye"
+  cp -R "$HOME/Documents/拾页-macOS/data" "$HOME/Library/Application Support/Shiye/"
+再启动拾页.app，书/进度/remote.json 同步配置就会出现在应用里。
+阅读界面、书架、拾页本、手机访问等功能与 Windows 便携版相同。
 
 一、先装 Python（3.10+，推荐 3.12）
 ------------------------------------
@@ -21,7 +27,7 @@ B. 已装 Homebrew
 ------------------------
 1. 推荐在终端解压（会保留执行权限）：
      cd ~/Downloads
-     unzip shiye-macos-v2.5.7.zip -d ~/Documents
+     unzip shiye-macos-v2.5.8.zip -d ~/Documents
 2. 如果使用 Finder 双击解压，macOS 的归档工具可能把
    「启动拾页.command」的执行位吃掉。双击没反应时，打开终端：
      cd "拾页-macOS文件夹的路径"
@@ -85,4 +91,4 @@ macOS 首次运行如果弹出防火墙提示，请允许「Python」接受传�
   或从 python.org 安装 3.12。
 * 想确认服务是否正常：
   curl http://127.0.0.1:8765/api/health
-  返回 version 应为 2.5.7。
+  返回 version 应为 2.5.8。

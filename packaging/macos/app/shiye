@@ -1,0 +1,168 @@
+#!/bin/bash
+# Shiye macOS .app launcher.
+# Keep this file ASCII-only (UTF-8/GBK conversion safety) and LF line endings.
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+RES="$(cd "$HERE/../Resources" && pwd)"
+SUPPORT="$HOME/Library/Application Support/Shiye"
+DATA_DIR="${SHIYE_DATA_DIR:-$SUPPORT/data}"
+RUNTIME="$SUPPORT/runtime"
+
+mkdir -p "$DATA_DIR" 2>/dev/null || true
+LOG="$DATA_DIR/launcher-mac.log"
+
+log() {
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null || true
+}
+
+# Never access the user's document folder from this Finder-launched script:
+# macOS TCC rejects it silently for /bin/bash launched from Finder. Users
+# moving from the old terminal package copy data once from Terminal
+# (see the bundled readme).
+
+PY=""
+ARCH="$(uname -m 2>/dev/null || echo unknown)"
+log "launcher start arch=$ARCH data=$DATA_DIR"
+
+# 1) Bundled Python runtime (Apple Silicon); extracted on first launch.
+if [ "$ARCH" = "arm64" ] && [ -f "$RES/python-runtime.tar.gz" ]; then
+    if [ ! -x "$RUNTIME/python/bin/python3" ]; then
+        mkdir -p "$RUNTIME" 2>/dev/null || true
+        if /usr/bin/tar -xzf "$RES/python-runtime.tar.gz" -C "$RUNTIME" >> "$LOG" 2>&1; then
+            log "bundled runtime extracted"
+        else
+            log "bundled runtime extract failed"
+        fi
+    fi
+    if [ -x "$RUNTIME/python/bin/python3" ]; then
+        if "$RUNTIME/python/bin/python3" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+            PY="$RUNTIME/python/bin/python3"
+        fi
+    fi
+fi
+
+is_py310() {
+    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
+}
+
+try_candidate() {
+    local candidate="$1"
+    local path=""
+    [ -n "$candidate" ] || return 1
+    if [ "${candidate#/}" != "$candidate" ]; then
+        [ -x "$candidate" ] || return 1
+        path="$candidate"
+    else
+        path="$(command -v "$candidate" 2>/dev/null || true)"
+        [ -n "$path" ] || return 1
+    fi
+    is_py310 "$path" || return 1
+    PY="$path"
+    return 0
+}
+
+# 2) Fallback for Intel Macs or extraction failure: local Python 3.10+.
+if [ -z "$PY" ]; then
+    for candidate in python3.14 python3.13 python3.12 python3.11 python3.10; do
+        if try_candidate "$candidate"; then
+            break
+        fi
+    done
+fi
+
+if [ -z "$PY" ]; then
+    for ver in 3.14 3.13 3.12 3.11 3.10; do
+        for prefix in /opt/homebrew /usr/local; do
+            for candidate in \
+                "$prefix/bin/python$ver" \
+                "$prefix/opt/python@$ver/bin/python$ver" \
+                "$prefix/opt/python@$ver/libexec/bin/python3"; do
+                if try_candidate "$candidate"; then
+                    break
+                fi
+            done
+            if [ -n "$PY" ]; then
+                break
+            fi
+        done
+        if [ -n "$PY" ]; then
+            break
+        fi
+    done
+fi
+
+if [ -z "$PY" ]; then
+    for brew in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+        if [ ! -x "$brew" ]; then
+            continue
+        fi
+        for ver in 3.14 3.13 3.12 3.11 3.10; do
+            prefix="$("$brew" --prefix "python@$ver" 2>/dev/null || true)"
+            if [ -n "$prefix" ]; then
+                for candidate in \
+                    "$prefix/bin/python$ver" \
+                    "$prefix/libexec/bin/python3"; do
+                    if try_candidate "$candidate"; then
+                        break
+                    fi
+                done
+            fi
+            if [ -n "$PY" ]; then
+                break
+            fi
+        done
+        if [ -n "$PY" ]; then
+            break
+        fi
+    done
+fi
+
+if [ -z "$PY" ]; then
+    for ver in 3.14 3.13 3.12 3.11 3.10; do
+        for candidate in \
+            "/Library/Frameworks/Python.framework/Versions/$ver/bin/python3" \
+            "/Library/Frameworks/Python.framework/Versions/Current/bin/python3"; do
+            if try_candidate "$candidate"; then
+                break
+            fi
+        done
+        if [ -n "$PY" ]; then
+            break
+        fi
+    done
+fi
+
+if [ -z "$PY" ]; then
+    try_candidate python3 || true
+fi
+
+if [ -z "$PY" ]; then
+    log "no usable Python runtime found"
+    choice=$(osascript -e 'button returned of (display dialog "Shiye could not start its bundled runtime and no Python 3.10+ was found. Install Python 3.12 from python.org, or run: brew install python@3.12" buttons {"Cancel", "Open download page"} default button "Open download page" with title "Shiye")' 2>/dev/null || true)
+    if [ "$choice" = "Open download page" ]; then
+        open "https://www.python.org/downloads/macos/"
+    fi
+    exit 1
+fi
+
+export PYTHONUTF8=1
+export SHIYE_DATA_DIR="$DATA_DIR"
+log "python=$PY version=$("$PY" --version 2>&1)"
+cd "$RES" || exit 1
+
+"$PY" "$RES/app/server.py" --open >> "$DATA_DIR/app-launch.log" 2>&1 &
+CHILD=$!
+# shellcheck disable=SC2329  # invoked indirectly through trap below
+cleanup() {
+    kill "$CHILD" 2>/dev/null || true
+}
+trap cleanup EXIT TERM INT
+wait "$CHILD"
+STATUS=$?
+trap - EXIT TERM INT
+log "server exited status=$STATUS"
+if [ "$STATUS" -ne 0 ] && [ "$STATUS" -ne 143 ] && [ "$STATUS" -ne 130 ]; then
+    osascript -e 'display dialog "Shiye failed to start. Check launcher-mac.log in ~/Library/Application Support/Shiye/data." buttons {"OK"} default button "OK" with title "Shiye"' >/dev/null 2>&1 || true
+fi
+exit "$STATUS"
