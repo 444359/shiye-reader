@@ -16,8 +16,8 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyDescription("拾页 · 本地图文阅读器")]
 [assembly: AssemblyProduct("拾页阅读器")]
 [assembly: AssemblyCompany("Shiye")]
-[assembly: AssemblyFileVersion("2.5.14.0")]
-[assembly: AssemblyVersion("2.5.14.0")]
+[assembly: AssemblyFileVersion("2.5.15.0")]
+[assembly: AssemblyVersion("2.5.15.0")]
 
 internal static class Program
 {
@@ -65,6 +65,179 @@ internal static class Program
         }
     }
 
+    private static string RunCapture(string fileName, string arguments, int timeoutMs)
+    {
+        try
+        {
+            ProcessStartInfo info = new ProcessStartInfo();
+            info.FileName = fileName;
+            info.Arguments = arguments;
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            using (Process process = Process.Start(info))
+            {
+                if (process == null) return "";
+                if (!process.WaitForExit(timeoutMs))
+                {
+                    try { process.Kill(); } catch { }
+                    return "";
+                }
+                string output = process.StandardOutput.ReadToEnd();
+                string err = process.StandardError.ReadToEnd();
+                return (output + "\n" + err).Trim();
+            }
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private static string FirstExistingFile(string[] paths)
+    {
+        foreach (string path in paths)
+        {
+            if (!string.IsNullOrEmpty(path) && File.Exists(path)) return path;
+        }
+        return "";
+    }
+
+    private static string TailscaleIp()
+    {
+        string[] cliPaths = new string[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Tailscale\tailscale.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Tailscale\tailscale.exe")
+        };
+        string cli = FirstExistingFile(cliPaths);
+        if (cli == "") return "";
+        string output = RunCapture(cli, "ip -4", 3000);
+        if (output == "") return "";
+        foreach (string raw in output.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string line = raw.Trim();
+            if (line.StartsWith("100.") || line.Contains(".")) return line;
+        }
+        return "";
+    }
+
+    private static void EnsureTailscaleOpen()
+    {
+        try
+        {
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string cli = Path.Combine(pf, @"Tailscale\tailscale.exe");
+            string ipn = Path.Combine(pf, @"Tailscale\tailscale-ipn.exe");
+            bool present = Process.GetProcessesByName("tailscale-ipn").Length > 0;
+            if (!present && File.Exists(ipn))
+            {
+                Log("tailscale-ipn not running, starting");
+                try
+                {
+                    ProcessStartInfo info = new ProcessStartInfo();
+                    info.FileName = ipn;
+                    info.UseShellExecute = false;
+                    Process.Start(info);
+                }
+                catch (Exception ex)
+                {
+                    Log("tailscale-ipn start failed: " + ex.Message);
+                }
+            }
+            if (!File.Exists(cli))
+            {
+                Log("tailscale cli not found at " + cli);
+                return;
+            }
+            string ip = TailscaleIp();
+            if (ip == "")
+            {
+                Log("tailscale not connected; trying service start and tailscale up");
+                RunCapture("sc.exe", "start Tailscale", 4000);
+                RunCapture(cli, "up", 8000);
+                for (int i = 0; i < 12 && ip == ""; i++)
+                {
+                    Thread.Sleep(500);
+                    ip = TailscaleIp();
+                }
+            }
+            Log("tailscale ip=" + (ip == "" ? "unavailable" : ip));
+        }
+        catch (Exception ex)
+        {
+            Log("ensure tailscale error: " + ex.Message);
+        }
+    }
+
+    private static void EnsureHandoffStation()
+    {
+        try
+        {
+            string dir = Environment.GetEnvironmentVariable("SHIYE_HANDOFF_DIR");
+            if (string.IsNullOrEmpty(dir)) dir = @"C:\Users\Jacob\shiye-handoff";
+            string serverPy = Path.Combine(dir, "server.py");
+            if (!File.Exists(serverPy))
+            {
+                Log("handoff server.py not found at " + dir);
+                return;
+            }
+            string host = TailscaleIp();
+            if (host == "")
+            {
+                string envHost = Environment.GetEnvironmentVariable("HANDOFF_HOST");
+                host = string.IsNullOrEmpty(envHost) ? "100.104.139.48" : envHost;
+            }
+            if (IsPortOpen(host, 8780, 200))
+            {
+                Log("handoff already listening on " + host + ":8780");
+                return;
+            }
+            string python = Path.Combine(baseDir, @"python\python.exe");
+            if (!File.Exists(python)) python = Path.Combine(baseDir, @"python\pythonw.exe");
+            if (!File.Exists(python))
+            {
+                Log("handoff not started: bundled python missing");
+                return;
+            }
+            string log = Path.Combine(dir, "auto.log");
+            string args = "/d /s /c \"\"" + python + "\" \"" + serverPy + "\" >> \"" + log + "\" 2>&1\"";
+            ProcessStartInfo info = new ProcessStartInfo();
+            info.FileName = Environment.GetEnvironmentVariable("ComSpec");
+            if (string.IsNullOrEmpty(info.FileName)) info.FileName = "cmd.exe";
+            info.Arguments = args;
+            info.WorkingDirectory = dir;
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.EnvironmentVariables["HANDOFF_HOST"] = host;
+            info.EnvironmentVariables["HANDOFF_PORT"] = "8780";
+            info.EnvironmentVariables["PYTHONUTF8"] = "1";
+            Process.Start(info);
+            Log("starting handoff station on " + host + ":8780");
+            for (int i = 0; i < 20; i++)
+            {
+                Thread.Sleep(250);
+                if (IsPortOpen(host, 8780, 150))
+                {
+                    Log("handoff ready on " + host + ":8780");
+                    return;
+                }
+            }
+            Log("handoff start requested but port " + host + ":8780 not open yet");
+        }
+        catch (Exception ex)
+        {
+            Log("ensure handoff error: " + ex.Message);
+        }
+    }
+
+    private static void EnsureBackgroundServices()
+    {
+        EnsureTailscaleOpen();
+        EnsureHandoffStation();
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -90,6 +263,11 @@ internal static class Program
             if (arg == "--lan") lan = true;
         }
         Log("launcher start, args=" + string.Join(" ", args));
+        // Opening Shiye also brings up Tailscale and the handoff station so
+        // the Mac side can reach this computer without manual steps.
+        Thread backgroundServices = new Thread(EnsureBackgroundServices);
+        backgroundServices.IsBackground = true;
+        backgroundServices.Start();
 
         string webviewDir = Path.Combine(baseDir, "webview2");
         AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e)
