@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     var logHandle: FileHandle?
     var isTerminating = false
     var starting = false
+    var externalServicesRunning = false
     var activePort = 0
 
     let portMin = 8765
@@ -29,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         ensureServerAndLoad()
+        ensureExternalServices()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -37,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         if !window.isVisible { window.makeKeyAndOrderFront(nil) }
         NSApp.activate(ignoringOtherApps: true)
         if webView.url == nil { ensureServerAndLoad() }
+        ensureExternalServices()
         return true
     }
 
@@ -118,6 +121,158 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     func windowWillClose(_ notification: Notification) {
         // Closing the window keeps the app in the Dock; click the icon to reopen.
+    }
+
+    // MARK: - external services (Tailscale + Windows handoff station)
+
+    func logExternal(_ message: String) {
+        let fm = FileManager.default
+        let dir = dataDir
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("app-launch.log")
+        if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil) }
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let line = "\(df.string(from: Date())) [shell] \(message)\n"
+        if let fh = try? FileHandle(forWritingTo: url) {
+            fh.seekToEndOfFile()
+            if let data = line.data(using: .utf8) { fh.write(data) }
+            try? fh.close()
+        }
+    }
+
+    func runCommand(_ executable: String, _ arguments: [String], timeout: TimeInterval = 4.0) -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        do {
+            try proc.run()
+        } catch {
+            return ""
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning { proc.terminate() }
+        proc.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    func findTailscaleCLI() -> String? {
+        let candidates = [
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+            "/usr/bin/tailscale"
+        ]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+        let found = runCommand("/bin/sh", ["-lc", "command -v tailscale"], timeout: 2.0)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !found.isEmpty, found.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: found) {
+            return found
+        }
+        return nil
+    }
+
+    func tailscaleIPv4() -> String {
+        guard let cli = findTailscaleCLI() else { return "" }
+        let output = runCommand(cli, ["ip", "-4"], timeout: 3.0)
+        for raw in output.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("100.") { return line }
+        }
+        return ""
+    }
+
+    func tailscaleAppRunning() -> Bool {
+        return NSWorkspace.shared.runningApplications.contains { app in
+            if let bundle = app.bundleIdentifier?.lowercased(), bundle.contains("tailscale") { return true }
+            if let name = app.localizedName?.lowercased(), name.contains("tailscale") { return true }
+            return false
+        }
+    }
+
+    func ensureTailscale() -> String {
+        var ip = tailscaleIPv4()
+        if !tailscaleAppRunning() {
+            logExternal("Tailscale app not running; opening Tailscale")
+            _ = runCommand("/usr/bin/open", ["-g", "-a", "Tailscale"], timeout: 4.0)
+        }
+        if !ip.isEmpty {
+            logExternal("tailscale ip=\(ip)")
+            return ip
+        }
+        logExternal("tailscale not connected; trying tailscale up")
+        if let cli = findTailscaleCLI() {
+            _ = runCommand(cli, ["up"], timeout: 6.0)
+        }
+        for _ in 0..<16 {
+            ip = tailscaleIPv4()
+            if !ip.isEmpty {
+                logExternal("tailscale ip=\(ip)")
+                return ip
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        logExternal("tailscale unavailable")
+        return ""
+    }
+
+    func httpOK(_ url: URL, timeout: TimeInterval) -> Bool {
+        var ok = false
+        let sem = DispatchSemaphore(value: 0)
+        var req = URLRequest(url: url)
+        req.timeoutInterval = timeout
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200 { ok = true }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + timeout + 0.5)
+        return ok
+    }
+
+    func checkHandoffReachable() {
+        let env = ProcessInfo.processInfo.environment["SHIYE_HANDOFF_URL"]
+            ?? UserDefaults.standard.string(forKey: "shiye.handoffURL")
+            ?? "http://100.104.139.48:8780"
+        let base = env.hasSuffix("/") ? String(env.dropLast()) : env
+        guard let url = URL(string: base + "/api/state") else { return }
+        for attempt in 1...3 {
+            if httpOK(url, timeout: 2.0) {
+                logExternal("handoff reachable at \(base)")
+                return
+            }
+            if attempt < 3 { Thread.sleep(forTimeInterval: 0.8) }
+        }
+        logExternal("handoff unreachable at \(base)")
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if !self.window.isVisible { return }
+            let alert = NSAlert()
+            alert.messageText = "未连接到 Windows 交接站"
+            alert.informativeText = "无法访问 \(base)。请确认 Windows 上的拾页已打开（会自动启动 Tailscale 和交接站）；本机阅读不受影响。"
+            alert.addButton(withTitle: "好")
+            alert.beginSheetModal(for: self.window, completionHandler: nil)
+        }
+    }
+
+    func ensureExternalServices() {
+        if externalServicesRunning { return }
+        externalServicesRunning = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            _ = self.ensureTailscale()
+            self.checkHandoffReachable()
+            DispatchQueue.main.async { self.externalServicesRunning = false }
+        }
     }
 
     @objc func reloadPage() {

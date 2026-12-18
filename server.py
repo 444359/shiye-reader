@@ -52,7 +52,7 @@ MAX_JSON_BODY = 1024 * 1024
 MAX_UPLOAD_BODY = 350 * 1024 * 1024
 MAX_PROXY_IMAGE = 15 * 1024 * 1024
 MAX_FONT_BODY = 20 * 1024 * 1024
-VERSION = "2.5.16"
+VERSION = "2.5.17"
 logger = logging.getLogger("shiye.server")
 
 MIME = {
@@ -1438,6 +1438,126 @@ def open_browser_url(url: str) -> None:
         pass
 
 
+def _mac_tailscale_cli() -> str:
+    candidates = [
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/usr/local/bin/tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/usr/bin/tailscale",
+    ]
+    for path in candidates:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    try:
+        which = subprocess.run(
+            ["/bin/sh", "-lc", "command -v tailscale"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        path = (which.stdout or "").strip()
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    except Exception:
+        pass
+    return ""
+
+
+def _mac_tailscale_ip(cli: str) -> str:
+    if not cli:
+        return ""
+    try:
+        result = subprocess.run(
+            [cli, "ip", "-4"], capture_output=True, text=True, timeout=3
+        )
+    except Exception:
+        return ""
+    for line in (result.stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("100."):
+            return line
+    return ""
+
+
+def _mac_tailscale_app_running() -> bool:
+    try:
+        result = subprocess.run(["pgrep", "-f", "Tailscale.app"], capture_output=True, timeout=2)
+        return result.returncode == 0
+    except Exception:
+        return False
+
+
+def _mac_handoff_base() -> str:
+    raw = (os.environ.get("SHIYE_HANDOFF_URL") or "http://100.104.139.48:8780").strip()
+    return raw.rstrip("/")
+
+
+def _mac_check_handoff(base: str) -> bool:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(base + "/api/state", timeout=2) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+def _mac_external_services_loop() -> None:
+    """On macOS, opening Shiye also brings up Tailscale and checks the
+    Windows handoff station. Runs in a daemon thread so server startup and
+    the reading UI are never blocked.
+    """
+    cli = ""
+    last_tail = None
+    last_handoff = None
+    next_up = 0.0
+    while True:
+        try:
+            if not cli:
+                cli = _mac_tailscale_cli()
+            ip = _mac_tailscale_ip(cli)
+            if not ip:
+                if not _mac_tailscale_app_running():
+                    try:
+                        subprocess.Popen(
+                            ["/usr/bin/open", "-g", "-a", "Tailscale"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                    except OSError:
+                        pass
+                if cli and time.time() >= next_up:
+                    next_up = time.time() + 180
+                    try:
+                        subprocess.run([cli, "up"], capture_output=True, timeout=6)
+                    except Exception:
+                        pass
+                for _ in range(16):
+                    ip = _mac_tailscale_ip(cli)
+                    if ip:
+                        break
+                    time.sleep(0.5)
+            if last_tail != ip:
+                logger.info("mac external: tailscale ip=%s", ip or "unavailable")
+                last_tail = ip
+            base = _mac_handoff_base()
+            ok = _mac_check_handoff(base)
+            if not ok:
+                for _ in range(2):
+                    time.sleep(0.8)
+                    ok = _mac_check_handoff(base)
+                    if ok:
+                        break
+            if last_handoff != ok:
+                if ok:
+                    logger.info("mac external: handoff reachable at %s", base)
+                else:
+                    logger.info("mac external: handoff unreachable at %s", base)
+                last_handoff = ok
+        except Exception:
+            logger.debug("mac external services check failed", exc_info=True)
+        time.sleep(60)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="拾页 reader")
     parser.add_argument("--port", type=int, default=8765)
@@ -1499,6 +1619,15 @@ def main() -> None:
     logger.info("server started on port %s lan=%s", port, lan_enabled)
     if os.environ.get("SHIYE_DISABLE_AUTO_SYNC") != "1":
         remote_sync.start_auto_sync(lambda: server.broadcast("library", {}))
+    if (
+        platform.system() == "Darwin"
+        and os.environ.get("SHIYE_DISABLE_EXTERNAL_SERVICES") != "1"
+    ):
+        threading.Thread(
+            target=_mac_external_services_loop,
+            name="shiye-mac-services",
+            daemon=True,
+        ).start()
     print("Press Ctrl+C to stop.")
     if not args.no_browser:
         threading.Timer(0.7, lambda: open_browser_url(url)).start()

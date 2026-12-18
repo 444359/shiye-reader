@@ -16,8 +16,8 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyDescription("拾页 · 本地图文阅读器")]
 [assembly: AssemblyProduct("拾页阅读器")]
 [assembly: AssemblyCompany("Shiye")]
-[assembly: AssemblyFileVersion("2.5.16.0")]
-[assembly: AssemblyVersion("2.5.16.0")]
+[assembly: AssemblyFileVersion("2.5.17.0")]
+[assembly: AssemblyVersion("2.5.17.0")]
 
 internal static class Program
 {

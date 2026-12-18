@@ -1,4 +1,4 @@
-拾页 · macOS 应用程序版 v2.5.16
+拾页 · macOS 应用程序版 v2.5.17
 ================================
 
 这是一个标准的 macOS 应用「拾页.app」：带应用图标，双击即可启动，
@@ -8,7 +8,7 @@
 一、安装
 --------
 1. 用 macOS 自带 unzip 解压（推荐，会保留执行权限）：
-     unzip shiye-macos-app-v2.5.16.zip -d ~/Downloads
+     unzip shiye-macos-app-v2.5.17.zip -d ~/Downloads
 2. 把「拾页.app」拖到「应用程序」文件夹（或 ~/Applications）。
 3. 首次打开：
    - 直接双击。如果提示「无法验证开发者」：
@@ -25,6 +25,13 @@
   本地服务和自动同步继续运行；再点 Dock 图标会重新显示窗口。
 - 彻底退出请按 Cmd+Q，或点书架右下角「退出阅读器」，本地服务会停止、
   窗口关闭、应用退出。
+- 打开应用时会在后台自动检查 Tailscale：若 Tailscale 应用未运行会用
+  `/usr/bin/open -g -a Tailscale` 打开它；若尚未连接会尝试 `tailscale up`
+  并等待最多 8 秒。
+- 随后会检查 Windows 交接站 `http://100.104.139.48:8780/api/state` 是否可达
+  （Mac 不另起本地交接站；可用环境变量 SHIYE_HANDOFF_URL 覆盖地址）。
+  可达/不可达都会写入 data/app-launch.log（`[shell]` 前缀）；不可达时会
+  在窗口显示一条非阻塞提示，不影响本机阅读和自动同步。
 - 应用的数据保存在：
     ~/Library/Application Support/Shiye/data/
 - 如果你之前使用旧版终端包（~/Documents/拾页-macOS）并想沿用旧书、进度、
@@ -57,7 +64,7 @@
   右键 →「打开」；或 xattr -dr com.apple.quarantine 拾页.app。
 * 确认服务版本：
   curl http://127.0.0.1:8765/api/health
-  返回 version 应为 2.5.16。
+  返回 version 应为 2.5.17。
 
 拾页只把书、进度和笔记保存在本机，不上传任何服务器；电脑同步只走
 同一 Wi-Fi 或 Tailscale 内网。

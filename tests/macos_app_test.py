@@ -53,6 +53,11 @@ def main() -> None:
     check("swift extracts bundled runtime", "python-runtime.tar.gz" in source)
     check("swift uses app support data", "Application Support/Shiye" in source)
     check("swift avoids Documents TCC", "Documents" not in source)
+    check("swift ensures Tailscale on launch", "ensureTailscale" in source and "Tailscale.app/Contents/MacOS/Tailscale" in source)
+    check("swift opens Tailscale app", "open\", [\"-g\", \"-a\", \"Tailscale\"]" in source)
+    check("swift checks Windows handoff station", "100.104.139.48:8780" in source and "/api/state" in source)
+    check("swift handoff URL override", "SHIYE_HANDOFF_URL" in source)
+    check("swift external services on reopen", "ensureExternalServices()" in source and source.count("ensureExternalServices()") >= 3)
 
     plist = (APP / "Info.plist").read_text(encoding="utf-8")
     check("plist executable", "<key>CFBundleExecutable</key>\n  <string>shiye</string>" in plist)
@@ -66,6 +71,14 @@ def main() -> None:
     check("plist is XML plist", "<!DOCTYPE plist" in plist and "</plist>" in plist)
     check("app readme exists", (APP / "使用说明.txt").is_file())
     check("build script exists", (ROOT / "packaging" / "macos" / "build_app.py").is_file())
+    server_src = (ROOT / "server.py").read_text(encoding="utf-8")
+    check(
+        "server has macOS external services loop",
+        "_mac_external_services_loop" in server_src
+        and "SHIYE_HANDOFF_URL" in server_src
+        and "Tailscale.app/Contents/MacOS/Tailscale" in server_src
+        and 'platform.system() == "Darwin"' in server_src,
+    )
 
     zip_path = ROOT / "dist" / f"shiye-macos-app-v{version}.zip"
     if zip_path.is_file():
