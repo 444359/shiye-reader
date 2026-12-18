@@ -2948,6 +2948,7 @@ function startAutoScroll() {
   state.auto.busy = false;
   state.auto.settleUntil = performance.now() + 250;
   state.auto.lastSave = performance.now();
+  state.auto.acc = 0;
   area.style.scrollBehavior = 'auto';
   setAutoButton(true);
   cancelAnimationFrame(state.auto.raf);
@@ -2963,7 +2964,14 @@ function autoScrollStep(now) {
   const dt = clamp((now - auto.last) / 1000, 0, 0.1);
   auto.last = now;
   if (max > 0) {
-    area.scrollTop = Math.min(max, area.scrollTop + settings.autoSpeed * dt);
+    // WKWebView truncates scrollTop to whole pixels; accumulate the fraction
+    // so slow speeds (e.g. 50 px/s = 0.83 px/frame) still move.
+    auto.acc = (auto.acc || 0) + settings.autoSpeed * dt;
+    const step = Math.floor(auto.acc);
+    if (step > 0) {
+      auto.acc -= step;
+      area.scrollTop = Math.min(max, area.scrollTop + step);
+    }
   }
   if (now - auto.lastSave > 5000) {
     auto.lastSave = now;
@@ -2997,6 +3005,7 @@ function stopAutoScroll() {
   auto.busy = false;
   auto.settleUntil = 0;
   auto.lastSave = 0;
+  auto.acc = 0;
   if (auto.raf) cancelAnimationFrame(auto.raf);
   auto.raf = 0;
   if (wasActive) {
